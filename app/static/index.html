@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Laptop Diagnostics | Boardview &amp; Schematic Power Sequence</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <!-- HOME PAGE (STEP 0): STRICTLY TWO FILE PICKERS -->
+  <main id="home-screen" class="home-screen">
+    <form id="step0-form" class="picker-card">
+      <div class="picker-header">
+        <span class="brand-badge">LAPTOP DIAGNOSTICS</span>
+        <h1>Select Board Files</h1>
+        <p>Pick a motherboard boardview and schematic PDF to generate the power sequence map.</p>
+      </div>
+
+      <div class="picker-grid">
+        <label class="drop-slot" id="bv-slot" for="bv-file">
+          <span class="slot-label">1. Boardview File</span>
+          <span class="slot-name" id="bv-filename">Choose .brd, .brd2, .cad, .asc, .bdv, .bvr</span>
+          <input id="bv-file" type="file" accept=".brd,.brd2,.bdv,.bvr,.asc,.cad,.fz" required hidden>
+        </label>
+
+        <label class="drop-slot" id="sch-slot" for="sch-file">
+          <span class="slot-label">2. Schematic File</span>
+          <span class="slot-name" id="sch-filename">Choose schematic .pdf</span>
+          <input id="sch-file" type="file" accept=".pdf" required hidden>
+        </label>
+      </div>
+
+      <div id="step0-error" class="step0-error" style="display: none;"></div>
+
+      <button id="generate-btn" type="submit" class="btn btn-primary picker-submit" disabled>
+        Process Files &amp; Generate Power Sequence SVG
+      </button>
+
+      <div id="saved-boards-section" class="saved-boards-section" style="display: none;">
+        <div class="saved-boards-header">Saved Boards</div>
+        <div id="saved-boards-list" class="saved-boards-list"></div>
+      </div>
+    </form>
+  </main>
+
+  <!-- WORKBENCH SCREEN (SHOWN AFTER STEP 0 SUCCEEDS) -->
+  <div id="workbench-screen" class="workbench-screen" style="display: none;">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <span class="brand-badge">LAPTOP DIAGNOSTICS</span>
+        <div>
+          <div class="brand-title" id="diagram-board-name">Power Sequence Map</div>
+          <div class="brand-sub" id="step0-summary-line">Boardview &amp; Schematic</div>
+        </div>
+      </div>
+
+      <div class="toolbar-controls">
+        <button id="back-home-btn" class="btn">&larr; Pick New Files</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- LEFT SIDEBAR: PINNED POWER STATES + CHAT -->
+      <aside class="stages-sidebar">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Power States</span>
+          </div>
+        </div>
+        <div class="seq-sidebar-list" id="seq-tabs"></div>
+
+        <div class="chat-threads-wrap" id="chat-threads-wrap" style="display: none;">
+          <div class="chat-threads-header">
+            <span>Chats</span>
+            <button type="button" class="btn chat-new-btn" id="chat-new-btn" title="Start a new question">+ New</button>
+          </div>
+          <div class="chat-threads-list" id="chat-threads"></div>
+        </div>
+
+        <form class="diag-chat-form" id="diag-chat-form">
+          <textarea id="diag-chat-input" rows="3" placeholder="Ask a diagnostic question..."></textarea>
+          <button type="submit" class="btn btn-primary" id="diag-chat-send-btn">Send</button>
+        </form>
+      </aside>
+
+      <!-- CENTER: ANNOTATED BOARDVIEW MAP -->
+      <section class="diagram-pane">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Annotated Boardview Map</span>
+            <span class="seq-step-side" id="active-side-pill">Top</span>
+          </div>
+          <div class="zoom-controls">
+            <button class="btn" id="download-svg-btn" title="Download Standalone SVG">Download SVG</button>
+            <button class="btn" id="zoom-out-btn" title="Zoom Out">-</button>
+            <button class="btn" id="zoom-reset-btn" title="Reset Zoom">100%</button>
+            <button class="btn" id="zoom-in-btn" title="Zoom In">+</button>
+          </div>
+        </div>
+
+        <div class="diagram-viewport" id="diagram-viewport">
+          <svg id="pcb-board-svg" class="pcb-board-svg"></svg>
+          <svg id="markers-overlay-svg" class="markers-overlay-svg"></svg>
+          <div class="viewport-hint">Scroll to zoom PCB &bull; Drag to pan &bull; Click circled number to select probe</div>
+        </div>
+      </section>
+
+      <!-- RIGHT: PROBE & SEQUENCE LIST -->
+      <section class="right-pane">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Probe &amp; Sequence</span>
+          </div>
+          <div class="zoom-controls">
+            <button class="btn" id="prev-step-btn" title="Previous Step">&larr;</button>
+            <button class="btn btn-pass" id="pass-next-btn" title="Mark Pass &amp; Advance">Pass &check; &rarr;</button>
+            <button class="btn btn-fail" id="fail-step-btn" title="Mark Fault Here">Fail &cross;</button>
+          </div>
+        </div>
+
+        <div class="dmm-bar" id="dmm-bar">
+          <button type="button" class="dmm-btn active" data-dmm="dc">DC Volts (Power ON)</button>
+          <button type="button" class="dmm-btn" data-dmm="diode">Diode Mode (Power OFF)</button>
+        </div>
+
+        <div class="node-inspector" id="node-inspector">
+          <div style="font-size: 0.78rem;">
+            Load a boardview and schematic to inspect the power sequence.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
