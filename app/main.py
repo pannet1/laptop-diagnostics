@@ -212,8 +212,20 @@ def _process_sources(
         if parsed_schematic.page_count == 0:
             raise HTTPException(status_code=422, detail="Schematic PDF has 0 pages.")
 
-    if parsed_board is None and parsed_schematic is None:
-        raise HTTPException(status_code=400, detail="Pick a boardview and/or schematic PDF (or preset).")
+    if parsed_board is None or parsed_schematic is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Both a valid boardview and a selectable-text schematic PDF are required to trace power flow.",
+        )
+
+    if not parsed_schematic.has_selectable_text:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Schematic PDF '{parsed_schematic.filename}' appears scanned/image-only "
+                "(no selectable pin text). Cannot verify power-flow direction."
+            ),
+        )
 
     seq = generate_sequence_from_sources(
         board=parsed_board,
@@ -224,6 +236,12 @@ def _process_sources(
         raise HTTPException(
             status_code=422,
             detail="Files parsed, but zero recognizable power rails were found to map.",
+        )
+    pf = seq.get("power_flow") or {}
+    if not pf.get("direction_verified"):
+        raise HTTPException(
+            status_code=422,
+            detail=pf.get("warning") or "Power-flow direction could not be verified from schematic pin geometry and boardview.",
         )
     return seq
 

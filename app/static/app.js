@@ -12,6 +12,7 @@
     uploadedBoardFile: null,
     uploadedSchematicFile: null,
     showExpectedSpec: false,
+    showFlowPaths: false,
     // Interactive PCB boardview pan/zoom transform: screen = pan + board * zoom
     zoom: 1.0,
     fitZoom: 1.0,
@@ -38,6 +39,8 @@
     backHomeBtn: document.getElementById("back-home-btn"),
     step0SummaryLine: document.getElementById("step0-summary-line"),
     boardName: document.getElementById("diagram-board-name"),
+    powerFlowPill: document.getElementById("power-flow-pill"),
+    powerFlowBanner: document.getElementById("power-flow-banner"),
     seqTabs: document.getElementById("seq-tabs"),
     activeSidePill: document.getElementById("active-side-pill"),
     viewport: document.getElementById("diagram-viewport"),
@@ -286,10 +289,51 @@
     els.homeScreen.style.display = "none";
     els.workbenchScreen.style.display = "flex";
 
+    state.showFlowPaths = false;
+    renderPowerFlowBanner();
     renderSeqTabs();
     renderChatThreads();
     renderInteractiveBoard({ resetView: true });
     renderInspector();
+  }
+
+  function renderPowerFlowBanner() {
+    const pf = state.sequence?.power_flow || {};
+    const verified = Boolean(pf.direction_verified);
+    const edges = Array.isArray(pf.edges) ? pf.edges : [];
+
+    if (els.powerFlowPill) {
+      els.powerFlowPill.style.display = "inline-flex";
+      els.powerFlowPill.className = `flow-mode-pill ${verified ? "verified" : "unverified"}`;
+      els.powerFlowPill.textContent = verified
+        ? `Pin-to-Pin Flow (${pf.regulators_count || 0} ICs · ${pf.mosfets_count || 0} FETs · ${edges.length} paths)`
+        : "Power Flow Unverified";
+    }
+
+    if (!els.powerFlowBanner) return;
+    els.powerFlowBanner.style.display = "block";
+    if (verified) {
+      els.powerFlowBanner.className = "power-flow-banner advanced";
+      els.powerFlowBanner.innerHTML = `
+        <div class="flow-banner-head">
+          <span>Verified Pin-to-Pin Flow (${pf.regulators_count || 0} ICs, ${pf.mosfets_count || 0} MOSFETs, ${edges.length} paths)</span>
+          <button type="button" class="flow-toggle-btn ${state.showFlowPaths ? "active" : ""}" id="flow-toggle-btn">${state.showFlowPaths ? "Hide Paths" : "Show Paths"}</button>
+        </div>
+      `;
+      const toggleBtn = document.getElementById("flow-toggle-btn");
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          state.showFlowPaths = !state.showFlowPaths;
+          renderPowerFlowBanner();
+          renderInspector();
+          updateMarkersOverlay();
+        });
+      }
+    } else {
+      els.powerFlowBanner.className = "power-flow-banner warn";
+      const msg = pf.warning || "Power direction cannot be determined from current files — showing structural net map only.";
+      els.powerFlowBanner.innerHTML = `<div><b>Warning:</b> ${esc(msg)}</div>`;
+    }
   }
 
   async function openSavedBoard(folder, btn, { pushUrl = true } = {}) {
@@ -528,11 +572,9 @@
 
       let bx = meta.baseW / 2;
       let by = meta.baseH / 2;
+      const hasPart = Boolean(targetPart);
       if (targetPart) {
         [bx, by] = meta.proj(Number(targetPart.cx), Number(targetPart.cy));
-      } else {
-        bx = 160 + (idx % 4) * 220;
-        by = 160 + Math.floor(idx / 4) * 140;
       }
 
       const st = state.nodeStatus[n.id] || "untested";
@@ -541,13 +583,33 @@
       else if (st === "fail") accent = "#ef4444";
 
       const pinDots = [];
-      (n.boardview_pins || []).slice(0, 12).forEach((pinItem) => {
+      (n.boardview_pins || []).slice(0, 16).forEach((pinItem) => {
         if (pinItem.x == null || pinItem.y == null) return;
         const [px, py] = meta.proj(Number(pinItem.x), Number(pinItem.y));
-        pinDots.push({ bx: px, by: py });
+        pinDots.push({
+          bx: px,
+          by: py,
+          pin: pinItem.pin || "",
+          role: pinItem.role || "",
+          net: pinItem.net || "",
+        });
       });
 
-      seqTargets.push({ seqNum: idx + 1, node: n, part: targetPart, bx, by, st, accent, pinDots });
+      const rawAnchors = n.pin_anchors || {};
+      const projAnchor = (a, fallbackLabel) => {
+        if (a && a.x != null && a.y != null) {
+          const [ax, ay] = meta.proj(Number(a.x), Number(a.y));
+          return { bx: ax, by: ay, pin: a.pin || "", label: a.label || fallbackLabel, net: a.net || "" };
+        }
+        return { bx, by, pin: "", label: fallbackLabel, net: n.rail || "" };
+      };
+      const pinAnchors = {
+        in: projAnchor(rawAnchors.in, "IN"),
+        out: projAnchor(rawAnchors.out, "OUT"),
+        gate: rawAnchors.gate ? projAnchor(rawAnchors.gate, "G") : null,
+      };
+
+      seqTargets.push({ seqNum: idx + 1, node: n, part: targetPart, hasPart, bx, by, st, accent, pinDots, pinAnchors });
     });
     state.seqTargets = seqTargets;
 
@@ -642,46 +704,154 @@
     els.markersSvg.setAttribute("viewBox", `0 0 ${vpRect.width} ${vpRect.height}`);
 
     const markers = [];
+    const flowVerified = Boolean(state.sequence?.power_flow?.direction_verified);
+    markers.push(
+      `<defs>` +
+        `<marker id="overlay-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>` +
+        `<marker id="overlay-seq-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/></marker>` +
+      `</defs>`
+    );
+
     const ordered = [...(state.seqTargets || [])].sort((a, b) =>
       a.node.id === state.selectedNodeId ? 1 : b.node.id === state.selectedNodeId ? -1 : 0
     );
 
-    // Draw fixed screen-size yellow route pin dots for the selected step (never scale on zoom)
-    const selTarget = ordered.find((t) => t.node.id === state.selectedNodeId);
-    if (selTarget && selTarget.pinDots) {
-      selTarget.pinDots.forEach((pd) => {
-        const px = state.panX + pd.bx * state.zoom;
-        const py = state.panY + pd.by * state.zoom;
-        if (px < -10 || px > vpRect.width + 10 || py < -10 || py > vpRect.height + 10) return;
-        markers.push(
-          `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3" fill="#fde047" stroke="#050b08" stroke-width="1" style="pointer-events:none;"/>`
-        );
+    const roleStyle = (role) => {
+      if (role === "G" || role === "GH" || role === "GL") return { fill: "#a855f7", fg: "#ffffff", label: role };
+      if (role === "S") return { fill: "#38bdf8", fg: "#060c09", label: "S" };
+      if (role === "D") return { fill: "#10b981", fg: "#060c09", label: "D" };
+      if (role === "OUT") return { fill: "#10b981", fg: "#060c09", label: "O" };
+      if (role === "IN" || role === "SW" || role === "+") return { fill: "#fde047", fg: "#060c09", label: role === "SW" ? "SW" : "I" };
+      if (role === "GND") return { fill: "#475569", fg: "#e2e8f0", label: "−" };
+      return { fill: "#fde047", fg: "#060c09", label: "" };
+    };
+
+    const activeSide = getActiveSide();
+    const isOnActiveSide = (t) => {
+      if (!t || !t.hasPart) return false;
+      const s = String(t.node.side || t.part?.s || "Top").toUpperCase();
+      return s === "BOTH" || s === activeSide;
+    };
+
+    if (state.showFlowPaths) {
+      // Draw pin-to-pin flow arrows ONLY between real parts on the active PCB side (never into empty space)
+      const byId = {};
+      (state.seqTargets || []).forEach((t) => {
+        byId[t.node.id] = t;
       });
+      (state.seqTargets || []).forEach((t) => {
+        if (!isOnActiveSide(t)) return;
+        (t.node.parents || []).forEach((pid) => {
+          const src = byId[pid];
+          if (!src || !isOnActiveSide(src)) return;
+          const srcAnchor = src.pinAnchors?.out || { bx: src.bx, by: src.by };
+          const dstAnchor = t.pinAnchors?.in || { bx: t.bx, by: t.by };
+          const x1 = state.panX + srcAnchor.bx * state.zoom;
+          const y1 = state.panY + srcAnchor.by * state.zoom;
+          const x2 = state.panX + dstAnchor.bx * state.zoom;
+          const y2 = state.panY + dstAnchor.by * state.zoom;
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 10) return;
+          const pad = Math.min(8, dist * 0.2);
+          const sx = x1 + (dx / dist) * pad;
+          const sy = y1 + (dy / dist) * pad;
+          const ex = x2 - (dx / dist) * pad;
+          const ey = y2 - (dy / dist) * pad;
+          const isEdgeVerified = flowVerified && (t.node.flow_verified || src.node.stage === "G3_INPUT");
+          const stroke = isEdgeVerified ? "#10b981" : "#f59e0b";
+          const markerId = isEdgeVerified ? "overlay-flow-arrow" : "overlay-seq-arrow";
+          const dash = isEdgeVerified ? "" : ` stroke-dasharray="4 3"`;
+          markers.push(
+            `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" ` +
+              `stroke="${stroke}" stroke-width="${isEdgeVerified ? "1.8" : "1.4"}"${dash} stroke-opacity="0.82" marker-end="url(#${markerId})" style="pointer-events:none;"/>`
+          );
+        });
+      });
+
+      // Draw internal pin-to-pin conducting line + S/D/G/GH/GL/SW pin badges across active-side components
+      ordered.forEach((t) => {
+        if (!isOnActiveSide(t)) return;
+        const isSel = t.node.id === state.selectedNodeId;
+        const isMosfet = String(t.node.role || "").startsWith("MOSFET") || t.part?.k === "mosfet";
+        const inA = t.pinAnchors?.in;
+        const outA = t.pinAnchors?.out;
+        if (inA && outA && (Math.abs(outA.bx - inA.bx) > 0.5 || Math.abs(outA.by - inA.by) > 0.5)) {
+          const ix = state.panX + inA.bx * state.zoom;
+          const iy = state.panY + inA.by * state.zoom;
+          const ox = state.panX + outA.bx * state.zoom;
+          const oy = state.panY + outA.by * state.zoom;
+          markers.push(
+            `<line x1="${ix.toFixed(1)}" y1="${iy.toFixed(1)}" x2="${ox.toFixed(1)}" y2="${oy.toFixed(1)}" ` +
+              `stroke="#38bdf8" stroke-width="${isSel ? "2.2" : "1.4"}" stroke-opacity="0.88" style="pointer-events:none;"/>`
+          );
+        }
+
+        if (!isSel && !isMosfet) return;
+
+        (t.pinDots || []).forEach((pd) => {
+          const px = state.panX + pd.bx * state.zoom;
+          const py = state.panY + pd.by * state.zoom;
+          if (px < -12 || px > vpRect.width + 12 || py < -12 || py > vpRect.height + 12) return;
+          const rs = roleStyle(pd.role);
+          const showLetter = Boolean(rs.label);
+          const rDot = showLetter ? (isSel ? 6.2 : 5.0) : 3.2;
+          markers.push(
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${rDot}" fill="${rs.fill}" stroke="#050b08" stroke-width="1" style="pointer-events:none;"/>`
+          );
+          if (showLetter) {
+            markers.push(
+              `<text x="${px.toFixed(1)}" y="${(py + 2.2).toFixed(1)}" text-anchor="middle" fill="${rs.fg}" font-size="${rs.label.length > 1 ? 5.2 : 6.5}" font-weight="800" font-family="ui-monospace,monospace" style="pointer-events:none;">${esc(rs.label)}</text>`
+            );
+          }
+        });
+      });
+    } else {
+      // When paths are hidden, keep only subtle pin dots for the selected step
+      const selTarget = ordered.find((t) => t.node.id === state.selectedNodeId && isOnActiveSide(t));
+      if (selTarget && selTarget.pinDots) {
+        selTarget.pinDots.forEach((pd) => {
+          const px = state.panX + pd.bx * state.zoom;
+          const py = state.panY + pd.by * state.zoom;
+          if (px < -10 || px > vpRect.width + 10 || py < -10 || py > vpRect.height + 10) return;
+          markers.push(
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3" fill="#fde047" stroke="#050b08" stroke-width="1" style="pointer-events:none;"/>`
+          );
+        });
+      }
     }
 
+    // Offset step number badge slightly above-left for active-side components only
     ordered.forEach((t) => {
-      const sx = state.panX + t.bx * state.zoom;
-      const sy = state.panY + t.by * state.zoom;
-      if (sx < -20 || sx > vpRect.width + 20 || sy < -20 || sy > vpRect.height + 20) return;
+      if (!isOnActiveSide(t)) return;
+      const cx = state.panX + t.bx * state.zoom;
+      const cy = state.panY + t.by * state.zoom;
+      const sx = cx - 13;
+      const sy = cy - 14;
+      if (sx < -25 || sx > vpRect.width + 25 || sy < -25 || sy > vpRect.height + 25) return;
 
       const isSel = t.node.id === state.selectedNodeId;
       const isMeaningfulStatus = t.st === "pass" || t.st === "fail";
       const fill = isSel ? "#f59e0b" : (isMeaningfulStatus ? t.accent : "#111827");
       const stroke = isSel ? "#ffffff" : t.accent;
       const textFill = (isSel || isMeaningfulStatus) ? "#0b0f17" : "#e5e7eb";
-      const r = isSel ? 12 : 9.5;
+      const r = isSel ? 10.5 : 8.5;
 
       markers.push(`<g class="pin-marker" data-node-id="${esc(t.node.id)}">`);
+      markers.push(
+        `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${stroke}" stroke-width="1.1" stroke-opacity="0.7"/>`
+      );
       if (isSel) {
         markers.push(
-          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="17" fill="#f59e0b" fill-opacity="0.2" stroke="#f59e0b" stroke-width="1.4"/>`
+          `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="14.5" fill="#f59e0b" fill-opacity="0.2" stroke="#f59e0b" stroke-width="1.4"/>`
         );
       }
       markers.push(
-        `<circle class="marker-bg" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : 1.8}"/>`
+        `<circle class="marker-bg" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel ? 2.0 : 1.6}"/>`
       );
       markers.push(
-        `<text x="${sx.toFixed(1)}" y="${(sy + 3.5).toFixed(1)}" text-anchor="middle" fill="${textFill}" font-size="${isSel ? 10.5 : 9.5}" font-weight="800" font-family="ui-monospace,monospace">${t.seqNum}</text>`
+        `<text x="${sx.toFixed(1)}" y="${(sy + 3.2).toFixed(1)}" text-anchor="middle" fill="${textFill}" font-size="${isSel ? 9.8 : 8.8}" font-weight="800" font-family="ui-monospace,monospace">${t.seqNum}</text>`
       );
       markers.push("</g>");
     });
@@ -770,6 +940,13 @@
         ? `<div class="chat-answer-banner ${activeChat.tone === "warn" ? "warn" : activeChat.tone === "ok" ? "ok" : ""}">${esc(activeChat.note)}</div>`
         : "";
 
+    const allNodesById = {};
+    (seq.nodes || []).forEach((n) => {
+      allNodesById[n.id] = n;
+    });
+    const pfEdges = Array.isArray(seq.power_flow?.edges) ? seq.power_flow.edges : [];
+    const baseName = (s) => String(s || "").replace(/-\d+$/, "").toUpperCase();
+
     els.nodeInspector.innerHTML =
       noteBanner +
       targets
@@ -799,6 +976,48 @@
                <div>Expect: <b>${esc(node.expected_v)}</b>${fuseDcNote}${icNote}</div>
              </div>`;
 
+        let flowTag = "";
+        if (state.showFlowPaths) {
+          const compB = baseName(node.component);
+          const railB = baseName(node.rail);
+          const matchedEdges = pfEdges.filter(
+            (ed) =>
+              baseName(ed.via_component) === compB ||
+              baseName(ed.coil_component) === compB ||
+              baseName(ed.to_rail) === railB
+          );
+          if (matchedEdges.length) {
+            flowTag = matchedEdges
+              .slice(0, 2)
+              .map((ed) => {
+                const pinPath = ed.gate_pin
+                  ? `${ed.in_pin} --[${ed.gate_pin}]--> ${ed.out_pin}`
+                  : `${ed.in_pin} -> ${ed.out_pin}`;
+                const ctrlTxt = ed.ic && baseName(ed.ic) !== baseName(ed.via_component)
+                  ? ` · ctrl: ${ed.ic}${ed.ic_page ? ` p.${ed.ic_page}` : ""}`
+                  : "";
+                return `<div class="flow-verified-tag">Path: ${esc(ed.from_rail)} &rarr; <b>${esc(ed.via_component)}</b> (${esc(pinPath)}) &rarr; <b>${esc(ed.to_rail)}</b>${esc(ctrlTxt)}</div>`;
+              })
+              .join("");
+          } else if (node.parents && node.parents.length) {
+            const dstA = node.pin_anchors?.in;
+            const dstLbl = dstA ? `${dstA.label} (${dstA.pin})` : (node.pin || "IN");
+            const links = node.parents
+              .map((pid) => allNodesById[pid])
+              .filter(Boolean)
+              .map((src) => {
+                const srcA = src.pin_anchors?.out;
+                const srcLbl = srcA ? `${srcA.label} (${srcA.pin})` : (src.pin || "OUT");
+                return `${src.component} [${srcLbl}] &rarr; ${node.component} [${dstLbl}]`;
+              });
+            if (links.length) {
+              flowTag = `<div class="flow-verified-tag">Path: ${links.join(" &bull; ")}</div>`;
+            }
+          } else if (node.flow_verified) {
+            flowTag = `<div class="flow-verified-tag">Path: ${esc(node.flow_from)} &rarr; ${esc(node.flow_ic)} (p.${esc(node.flow_page || "?")}) &rarr; ${esc(node.rail)}</div>`;
+          }
+        }
+
         return `
           <div class="seq-step-card status-${st} ${isSel ? "selected" : ""}" data-step-id="${esc(node.id)}">
             <div class="seq-step-head">
@@ -808,6 +1027,7 @@
               <span class="seq-step-side">${esc(node.side || "Top")}</span>
             </div>
             <div class="seq-pin-detail">${esc(pinDetail)}</div>
+            ${flowTag}
             ${isSel ? probeGuide : `<div class="seq-step-specs"><span>${isDiode ? "Diode" : "DC"}: <b>${esc(isDiode ? node.diode_mode : node.expected_v)}</b></span><span>${esc(node.pin)}</span></div>`}
           </div>
         `;

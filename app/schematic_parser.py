@@ -31,6 +31,10 @@ IC_MODEL_RE = re.compile(
 )
 
 DESIGNATOR_RE = re.compile(r"\b((?:PU|PL|PQ|PF|PD|PR|PC|PJP|UE|U|L|F|Q|JEDP|JDC|JP|CN)\d{1,5}[A-Z]?)\b")
+IC_REF_TOKEN_RE = re.compile(r"^(?:PU|UE|UV|UC|U)\d+[A-Z]?$", re.IGNORECASE)
+PIN_TOKEN_CANDIDATE_RE = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9_#/-]{0,16}\s+\d{1,3}|[A-Za-z][A-Za-z0-9_#/-]{0,14}\d{1,3})$"
+)
 
 SEQUENCE_KEYWORDS = (
     "power sequence",
@@ -58,7 +62,9 @@ class ParsedSchematic:
     ic_models: dict[str, list[int]] = field(default_factory=dict)
     designators: dict[str, list[int]] = field(default_factory=dict)
     rail_ic_links: dict[str, list[str]] = field(default_factory=dict)
+    ic_pin_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     sequence_pages: list[dict[str, Any]] = field(default_factory=list)
+    has_selectable_text: bool = False
     warnings: list[str] = field(default_factory=list)
 
     def to_summary(self) -> dict[str, Any]:
@@ -68,6 +74,8 @@ class ParsedSchematic:
             "rails_count": len(self.rails),
             "signals_count": len(self.signals),
             "ics_count": len(self.ic_models),
+            "has_selectable_text": self.has_selectable_text,
+            "positioned_ic_count": len(self.ic_pin_tokens),
             "top_rails": [
                 {"name": k, "pages": v[:10]}
                 for k, v in sorted(self.rails.items(), key=lambda kv: -len(kv[1]))[:60]
@@ -85,20 +93,69 @@ class ParsedSchematic:
         }
 
 
+def _extract_page_ic_pin_tokens(
+    items: list[tuple[float, float, str]],
+    page_num: int,
+    target: dict[str, dict[str, Any]],
+) -> None:
+    """Group nearby schematic pin-label tokens around each IC designator on a page."""
+    ic_anchors: list[tuple[float, float, str]] = []
+    seen_ics: set[str] = set()
+    for x, y, tok in items:
+        clean = tok.rstrip(":").strip()
+        if IC_REF_TOKEN_RE.match(clean):
+            key = clean.upper()
+            if key not in seen_ics:
+                seen_ics.add(key)
+                ic_anchors.append((x, y, key))
+    if not ic_anchors:
+        return
+
+    grouped: dict[str, list[str]] = {key: [] for _, _, key in ic_anchors}
+    for tx, ty, tok in items:
+        if not PIN_TOKEN_CANDIDATE_RE.match(tok):
+            continue
+        best_key: str | None = None
+        best_d2 = 160.0 * 160.0
+        for ix, iy, key in ic_anchors:
+            d2 = (tx - ix) ** 2 + (ty - iy) ** 2
+            if d2 <= best_d2:
+                best_d2 = d2
+                best_key = key
+        if best_key and tok not in grouped[best_key]:
+            grouped[best_key].append(tok)
+
+    for key, toks in grouped.items():
+        if len(toks) < 2:
+            continue
+        existing = target.get(key)
+        if not existing or len(toks) > len(existing["tokens"]):
+            target[key] = {"page": page_num, "tokens": toks}
+
+
 def parse_schematic_pdf(raw: bytes, filename: str) -> ParsedSchematic:
-    """Extract power rails, signals, IC models, and sequence pages from PDF bytes."""
+    """Extract power rails, signals, IC models, positioned IC pins, and sequence pages."""
     reader = PdfReader(io.BytesIO(raw))
     parsed = ParsedSchematic(filename=filename, page_count=len(reader.pages))
     total_chars = 0
 
     for idx, page in enumerate(reader.pages, start=1):
+        positioned: list[tuple[float, float, str]] = []
+
+        def _visitor(t: str, _cm: Any, tm: Any, _fd: Any, _fs: Any) -> None:
+            s = t.strip()
+            if s and tm and len(tm) >= 6:
+                positioned.append((float(tm[4]), float(tm[5]), s))
+
         try:
-            text = page.extract_text() or ""
+            text = page.extract_text(visitor_text=_visitor) or ""
         except Exception:
             text = ""
         total_chars += len(text.strip())
         if not text.strip():
             continue
+
+        _extract_page_ic_pin_tokens(positioned, idx, parsed.ic_pin_tokens)
 
         low = text.lower()
         kw_hits = [kw for kw in SEQUENCE_KEYWORDS if kw in low]
@@ -147,7 +204,8 @@ def parse_schematic_pdf(raw: bytes, filename: str) -> ParsedSchematic:
                     if ic not in links:
                         links.append(ic)
 
-    if total_chars < 50:
+    parsed.has_selectable_text = total_chars >= 50
+    if not parsed.has_selectable_text:
         parsed.warnings.append(
             "Schematic PDF appears scanned/image-only (minimal selectable text). "
             "Combining with boardview nets or template sequence."

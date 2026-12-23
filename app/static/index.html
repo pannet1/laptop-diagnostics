@@ -55,6 +55,7 @@
       </div>
 
       <div class="toolbar-controls">
+        <span class="flow-mode-pill" id="power-flow-pill" style="display: none;"></span>
         <button id="back-home-btn" class="btn">&larr; Pick New Files</button>
       </div>
     </header>
@@ -122,6 +123,8 @@
           <button type="button" class="dmm-btn active" data-dmm="dc">DC Volts (Power ON)</button>
           <button type="button" class="dmm-btn" data-dmm="diode">Diode Mode (Power OFF)</button>
         </div>
+
+        <div id="power-flow-banner" class="power-flow-banner" style="display: none;"></div>
 
         <div class="node-inspector" id="node-inspector">
           <div style="font-size: 0.78rem;">

@@ -63,26 +63,63 @@ def test_encoded_brd_decoding() -> None:
     assert parsed.format_name in {"BRD", "ASC/BDV"}
 
 
-def test_upload_boardview_endpoint() -> None:
+def test_upload_boardview_endpoint(monkeypatch, tmp_path: pathlib.Path) -> None:
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod, "DATA_BOARDS_DIR", tmp_path)
     brd2_payload = (
         b"BRDOUT: 2 100 100\n0 0\n100 100\n"
-        b"NETS: 4\n1 GND\n2 +VIN\n3 +3VS5\n4 +VCC_CORE\n"
-        b"PARTS: 3\nPF101 10 10 20 20 0 1\nPL402 30 30 40 40 2 2\nPL801 50 50 60 60 4 1\n"
-        b"PINS: 6\n10 10 2 1\n20 20 2 1\n30 30 3 2\n40 40 1 2\n50 50 4 1\n60 60 1 1\n"
+        b"NETS: 7\n1 GND\n2 +VIN\n3 PWR_3V_SW\n4 +3VS5\n5 +VCC_CORE\n6 EC_ON\n7 POK\n"
+        b"PARTS: 4\n"
+        b"PF101 10 10 20 20 0 1\n"
+        b"PU4503 20 20 40 40 2 1\n"
+        b"PL402 30 30 40 40 8 2\n"
+        b"PL801 50 50 60 60 10 1\n"
+        b"PINS: 12\n"
+        b"10 10 2 1\n20 20 2 1\n"
+        b"20 20 2 1\n22 20 3 1\n24 20 6 1\n26 20 7 1\n28 20 1 1\n30 20 1 1\n"
+        b"30 30 3 2\n40 40 4 2\n"
+        b"50 50 5 1\n60 60 1 1\n"
+    )
+    stream = (
+        b"BT /F1 10 Tf "
+        b"100 540 Td (POWER SEQUENCE +VIN +3VS5 TPS51225) Tj "
+        b"0 -40 Td (PU4503) Tj "
+        b"10 20 Td (VIN 1) Tj "
+        b"0 15 Td (PHASE1 2) Tj "
+        b"0 15 Td (EN1 3) Tj "
+        b"0 15 Td (PGOOD 4) Tj "
+        b"ET"
+    )
+    pdf_bytes = (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"4 0 obj << /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream endobj\n"
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+        b"0000000115 00000 n \n0000000241 00000 n \n0000000400 00000 n \n"
+        b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n468\n%%EOF\n"
     )
     res = client.post(
         "/api/analyze",
-        files={"boardview": ("custom_board.brd", brd2_payload, "application/octet-stream")},
+        files={
+            "boardview": ("custom_board.brd", brd2_payload, "application/octet-stream"),
+            "schematic": ("custom_board.pdf", pdf_bytes, "application/pdf"),
+        },
     )
     assert res.status_code == 200
     seq = res.json()
     assert seq["validation"]["engine"] == "deterministic_zero_ai"
+    assert seq["power_flow"]["direction_verified"] is True
     assert "<svg" in seq["svg"]
     assert "<polygon" in seq["svg"]
     assert "Real Boardview Image" in seq["svg"]
     assert "PF101" in seq["svg"]
     nodes_by_id = {n["id"]: n for n in seq["nodes"]}
-    assert set(nodes_by_id.keys()) == {"main_b_plus", "rail_3vs5", "rail_vcc_core"}
+    assert {"main_b_plus", "rail_3vs5", "rail_vcc_core"} <= set(nodes_by_id.keys())
     assert nodes_by_id["main_b_plus"]["component"] == "PF101"
     assert nodes_by_id["rail_3vs5"]["component"] == "PL402"
     assert nodes_by_id["rail_3vs5"]["side"] == "Bottom"
@@ -254,7 +291,14 @@ def test_derive_common_folder_name_and_save_pair(monkeypatch, tmp_path: pathlib.
 
     stream = (
         b"BT /F1 12 Tf 72 720 Td "
-        b"(POWER SEQUENCE S5 S3 S0 +3VALW +5VALW BQ24780S PU101 PL301) Tj ET"
+        b"(POWER SEQUENCE S5 S3 S0 +3VALW +5VALW BQ24780S SY8286B) Tj "
+        b"0 -40 Td (PU10) Tj "
+        b"10 20 Td (VIN 2) Tj "
+        b"0 15 Td (SW 6) Tj "
+        b"0 15 Td (LDO 17) Tj "
+        b"0 15 Td (EN 12) Tj "
+        b"0 15 Td (PGOOD 9) Tj "
+        b"ET"
     )
     pdf_bytes = (
         b"%PDF-1.4\n"
@@ -372,9 +416,28 @@ def test_exported_svg_is_valid_xml() -> None:
     ET.fromstring(r_svg.text)
 
     if SAMPLE_BRD_PATH.exists():
+        stream = (
+            b"BT /F1 10 Tf 100 540 Td (POWER SEQUENCE +VIN +3VPCU SY8286B) Tj "
+            b"0 -40 Td (PU10) Tj 10 20 Td (VIN 2) Tj 0 15 Td (SW 6) Tj 0 15 Td (LDO 17) Tj ET"
+        )
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+            b"4 0 obj << /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream endobj\n"
+            b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+            b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+            b"0000000115 00000 n \n0000000241 00000 n \n0000000400 00000 n \n"
+            b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n468\n%%EOF\n"
+        )
         r_bv = client.post(
             "/api/analyze",
-            files={"boardview": ("sample.brd", SAMPLE_BRD_PATH.read_bytes(), "application/octet-stream")},
+            files={
+                "boardview": ("sample.brd", SAMPLE_BRD_PATH.read_bytes(), "application/octet-stream"),
+                "schematic": ("sample.pdf", pdf_bytes, "application/pdf"),
+            },
         )
         assert r_bv.status_code == 200
         r_bv_svg = client.post(
@@ -441,3 +504,175 @@ def test_diagnose_ask_qa_and_walkthrough() -> None:
     done = r_ol.json()
     assert done["completed"] is True
     assert "BLOWN" in done["reply"]
+
+
+def test_refuses_unverified_boardview_only_and_scanned_pdf(monkeypatch, tmp_path: pathlib.Path) -> None:
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod, "DATA_BOARDS_DIR", tmp_path)
+    brd2_payload = (
+        b"BRDOUT: 2 100 100\n0 0\n100 100\n"
+        b"NETS: 4\n1 GND\n2 +VIN\n3 +3VS5\n4 +VCC_CORE\n"
+        b"PARTS: 3\nPF101 10 10 20 20 0 1\nPL402 30 30 40 40 2 2\nPL801 50 50 60 60 4 1\n"
+        b"PINS: 6\n10 10 2 1\n20 20 2 1\n30 30 3 2\n40 40 1 2\n50 50 4 1\n60 60 1 1\n"
+    )
+    # 1. Boardview-only must be refused (422)
+    res = client.post(
+        "/api/analyze",
+        files={"boardview": ("only_bv.brd", brd2_payload, "application/octet-stream")},
+    )
+    assert res.status_code == 422
+    assert "selectable-text schematic PDF" in res.json()["detail"]
+
+    # 2. Scanned/image-only PDF (minimal text) must be refused (422)
+    scanned_stream = b"BT /F1 10 Tf 100 500 Td (IMG) Tj ET"
+    scanned_pdf = (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"4 0 obj << /Length " + str(len(scanned_stream)).encode() + b" >>\nstream\n" + scanned_stream + b"\nendstream endobj\n"
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+        b"0000000115 00000 n \n0000000241 00000 n \n0000000400 00000 n \n"
+        b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n468\n%%EOF\n"
+    )
+    res_scan = client.post(
+        "/api/analyze",
+        files={
+            "boardview": ("scan.brd", brd2_payload, "application/octet-stream"),
+            "schematic": ("scan.pdf", scanned_pdf, "application/pdf"),
+        },
+    )
+    assert res_scan.status_code == 422
+    assert "scanned/image-only" in res_scan.json()["detail"]
+
+
+def test_power_flow_verified_ic_and_mosfet_pins(monkeypatch, tmp_path: pathlib.Path) -> None:
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod, "DATA_BOARDS_DIR", tmp_path)
+    brd2_payload = (
+        b"BRDOUT: 2 200 200\n0 0\n200 200\n"
+        b"NETS: 7\n1 GND\n2 +VIN\n3 PWR_3V_SW\n4 +3VS5\n5 +3VL\n6 EC_ON\n7 POK\n"
+        b"PARTS: 2\n"
+        b"PU4503 20 20 40 40 0 1\n"
+        b"PL4501 60 20 80 40 6 1\n"
+        b"PINS: 8\n"
+        b"20 20 2 1\n25 20 3 1\n30 20 5 1\n35 20 6 1\n40 20 7 1\n40 30 1 1\n"
+        b"60 20 3 1\n80 20 4 1\n"
+    )
+    stream = (
+        b"BT /F1 10 Tf "
+        b"100 540 Td (POWER SEQUENCE +VIN +3VS5 +3VL TPS51225) Tj "
+        b"0 -40 Td (PU4503) Tj "
+        b"10 20 Td (VIN 1) Tj "
+        b"0 15 Td (PHASE1 2) Tj "
+        b"0 15 Td (LDO3 3) Tj "
+        b"0 15 Td (EN1 4) Tj "
+        b"0 15 Td (PGOOD 5) Tj "
+        b"ET"
+    )
+    pdf_bytes = (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"4 0 obj << /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream endobj\n"
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+        b"0000000115 00000 n \n0000000241 00000 n \n0000000400 00000 n \n"
+        b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n468\n%%EOF\n"
+    )
+    res = client.post(
+        "/api/analyze",
+        files={
+            "boardview": ("adv.brd", brd2_payload, "application/octet-stream"),
+            "schematic": ("adv.pdf", pdf_bytes, "application/pdf"),
+        },
+    )
+    assert res.status_code == 200
+    seq = res.json()
+    pf = seq["power_flow"]
+    assert pf["mode"] == "verified_pin_flow"
+    assert pf["direction_verified"] is True
+    assert pf["warning"] is None
+    assert pf["regulators_count"] == 1
+    assert any(
+        e["from_rail"] == "+VIN" and e["to_rail"] == "+3VS5" and e["via_component"] == "PL4501"
+        for e in pf["edges"]
+    )
+    nodes_by_id = {n["id"]: n for n in seq["nodes"]}
+    assert nodes_by_id["rail_3vs5"]["flow_verified"] is True
+    assert nodes_by_id["rail_3vs5"]["pin_detail"].startswith("In: Pin 1 (PWR_3V_SW: SW) -> Out: Pin 2 (+3VS5")
+
+
+def test_mosfet_pin_to_pin_anchors_and_sgd_labels(monkeypatch, tmp_path: pathlib.Path) -> None:
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod, "DATA_BOARDS_DIR", tmp_path)
+    brd2_payload = (
+        b"BRDOUT: 2 300 200\n0 0\n300 200\n"
+        b"NETS: 10\n1 GND\n2 DCIN\n3 VBUS_F\n4 VBUS_MID\n5 +VIN\n6 GATE1\n7 GATE2\n8 PWR_3V_SW\n9 +3VS5\n10 EN1\n"
+        b"PARTS: 5\n"
+        b"PF101 20 80 40 120 0 1\n"
+        b"PQ101 80 60 120 140 2 1\n"
+        b"PQ102 160 60 200 140 10 1\n"
+        b"PU4503 220 20 260 60 18 1\n"
+        b"PL4501 220 100 260 140 22 1\n"
+        b"PINS: 24\n"
+        b"20 100 2 1\n40 100 3 1\n"
+        b"120 130 4 1\n120 110 4 1\n120 90 4 1\n120 70 6 1\n80 70 3 1\n80 90 3 1\n80 110 3 1\n80 130 3 1\n"
+        b"160 130 4 1\n160 110 4 1\n160 90 4 1\n160 70 7 1\n200 70 5 1\n200 90 5 1\n200 110 5 1\n200 130 5 1\n"
+        b"220 20 5 1\n230 20 8 1\n240 20 10 1\n250 20 1 1\n"
+        b"220 100 8 1\n260 100 9 1\n"
+    )
+    stream = (
+        b"BT /F1 10 Tf 100 540 Td (POWER SEQUENCE DCIN +VIN +3VS5) Tj "
+        b"0 -40 Td (PU4503) Tj 10 20 Td (VIN 1) Tj 0 15 Td (PHASE1 2) Tj 0 15 Td (EN1 3) Tj ET"
+    )
+    pdf_bytes = (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"4 0 obj << /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream endobj\n"
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+        b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+        b"0000000115 00000 n \n0000000241 00000 n \n0000000400 00000 n \n"
+        b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n468\n%%EOF\n"
+    )
+    res = client.post(
+        "/api/analyze",
+        files={
+            "boardview": ("mosfet_pins.brd", brd2_payload, "application/octet-stream"),
+            "schematic": ("mosfet_pins.pdf", pdf_bytes, "application/pdf"),
+        },
+    )
+    assert res.status_code == 200
+    seq = res.json()
+    assert seq["power_flow"]["mosfets_count"] >= 2
+    nodes = {n["id"]: n for n in seq["nodes"]}
+
+    pq1 = nodes["g3_pq101"]
+    assert pq1["pin_anchors"]["in"]["label"] == "D"
+    assert pq1["pin_anchors"]["out"]["label"] == "S"
+    assert pq1["pin_anchors"]["gate"]["label"] == "G"
+    assert "In [D]: Pin 5,6,7,8" in pq1["pin_detail"]
+    assert "G: Pin 4" in pq1["pin_detail"]
+    assert "Out [S]: Pin 1,2,3" in pq1["pin_detail"]
+
+    pq2 = nodes["g3_pq102"]
+    assert pq2["pin_anchors"]["in"]["label"] == "S"
+    assert pq2["pin_anchors"]["out"]["label"] == "D"
+    assert pq2["pin_anchors"]["gate"]["label"] == "G"
+    assert {p["role"] for p in pq2["boardview_pins"]} == {"S", "G", "D"}
+    assert pq2["parents"] == ["g3_pq101"]
+
+    svg = seq["svg"]
+    assert ">G</text>" in svg
+    assert ">S</text>" in svg
+    assert ">D</text>" in svg

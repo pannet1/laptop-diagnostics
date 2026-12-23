@@ -34,6 +34,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "title": "Adapter / USB-C Input",
         "rail_patterns": [
             r"^\+VAD$",
+            r"^\+DC_IN$",
             r"^DCIN$",
             r"^DCIN_(?!EN|DRV)",
             r"^PPDCIN",
@@ -63,6 +64,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
             r"^\+VIN$",
             r"^B\+$",
             r"^\+19VB$",
+            r"^DCBATOUT$",
             r"^PPBUS_G3H$",
             r"^PWR_SRC$",
             r"^VIN$",
@@ -84,6 +86,8 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "rail_patterns": [
             r"^\+3VPCU$",
             r"^PP3V3_G3H$",
+            r"^3D3V_AUX_S5$",
+            r"^3D3V_PWR_2$",
             r"^\+3VL$",
             r"^\+3V_AON$",
             r"^\+3VLP$",
@@ -103,7 +107,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "id": "rail_3vs5",
         "stage": "S5_ALW",
         "title": "3.3V S5 / Always-On Buck",
-        "rail_patterns": [r"^\+3VS5$", r"^\+3VALW$", r"^\+3VALWP$", r"^3V3_ALW", r"^PP3V3_S5$", r"^VCC3M$"],
+        "rail_patterns": [r"^\+3VS5$", r"^3D3V_S5$", r"^\+3VALW$", r"^\+3VALWP$", r"^3V3_ALW", r"^PP3V3_S5$", r"^VCC3M$"],
         "default_rail": "+3VS5 / +3VALW",
         "expected_v": "3.25V - 3.38V",
         "diode_mode": "0.280V - 0.480V",
@@ -115,7 +119,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "id": "rail_5vs5",
         "stage": "S5_ALW",
         "title": "5.0V S5 / Always-On Buck",
-        "rail_patterns": [r"^\+5VS5$", r"^\+5VALW$", r"^\+5VALWP$", r"^5V_ALW", r"^PP5V_S5$", r"^VCC5M$"],
+        "rail_patterns": [r"^\+5VS5$", r"^5V_S5$", r"^\+5VALW$", r"^\+5VALWP$", r"^5V_ALW", r"^PP5V_S5$", r"^VCC5M$"],
         "default_rail": "+5VS5 / +5VALW",
         "expected_v": "4.90V - 5.15V",
         "diode_mode": "0.320V - 0.550V",
@@ -176,6 +180,8 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
             r"^\+1\.2VSUS$",
             r"^\+1\.2V_DDR$",
             r"^\+1\.35VSUS$",
+            r"^1D35V_S3$",
+            r"^1D2V_S3$",
             r"^VDDQ",
             r"^PP1V2_S3$",
             r"^\+2\.5V_MEM$",
@@ -193,7 +199,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "id": "rail_3v_s0",
         "stage": "S0_RUN",
         "title": "3.3V S0 / S1 Run Rail",
-        "rail_patterns": [r"^\+3V$", r"^\+3VS$", r"^\+3VS_LS$", r"^PP3V3_S0$", r"^VCC3B$"],
+        "rail_patterns": [r"^\+3V$", r"^3D3V_S0$", r"^\+3VS$", r"^\+3VS_LS$", r"^PP3V3_S0$", r"^VCC3B$"],
         "default_rail": "+3V (S0)",
         "expected_v": "3.25V - 3.38V",
         "diode_mode": "0.260V - 0.450V",
@@ -205,7 +211,7 @@ RAIL_ARCHETYPES: list[dict[str, Any]] = [
         "id": "rail_5v_s0",
         "stage": "S0_RUN",
         "title": "5.0V S0 / S1 Run Rail",
-        "rail_patterns": [r"^\+5V$", r"^\+5VS$", r"^\+5VS_LS$", r"^PP5V_S0$", r"^VCC5B$"],
+        "rail_patterns": [r"^\+5V$", r"^5V_S0$", r"^\+5VS$", r"^\+5VS_LS$", r"^PP5V_S0$", r"^VCC5B$"],
         "default_rail": "+5V (S0)",
         "expected_v": "4.90V - 5.15V",
         "diode_mode": "0.300V - 0.500V",
@@ -475,6 +481,757 @@ def _rewire_parents(nodes: list[dict[str, Any]]) -> None:
         n["parents"] = resolved
 
 
+_PIN_ROLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "input",
+        re.compile(
+            r"^(?:P?VIN\d*|AVIN\d*|PVCC\d*|VCCIN\d*|VSYS\d*|DCIN\d*|VBUS\d*|ACN\d*|ACP\d*|VDDQ?\d*)$",
+            re.IGNORECASE,
+        ),
+    ),
+    ("sw", re.compile(r"^(?:SW_?\d*[A-Z]?|LX\d*|PHASE\d*|PH\d*|LL\d*|VSW#?\d*)$", re.IGNORECASE)),
+    ("ldo", re.compile(r"^(?:LDO\d*|VREG\d*|VREF\d*|VOUT\d*|VO\d*|REGN\d*)$", re.IGNORECASE)),
+    ("gate", re.compile(r"^(?:UGATE\d*|LGATE\d*|DRVH\d*|DRVL\d*|HIDRV\d*|LODRV\d*|ACDRV\d*|BATDRV\d*)$", re.IGNORECASE)),
+    ("enable", re.compile(r"^(?:EN\d*|ON\d*|SHDN#?|RUN\d*)$", re.IGNORECASE)),
+    ("pgood", re.compile(r"^(?:PGOOD\d*|PWRGD\d*|POK\d*|ACOK#?)$", re.IGNORECASE)),
+    ("boot", re.compile(r"^(?:BOOT\d*|V?BST\d*)$", re.IGNORECASE)),
+]
+
+_GND_OR_NC = {"GND", "AGND", "DGND", "PGND", "NC", "UNCONNECTED"}
+
+
+def _split_ic_pin_token(tok: str, valid_pins: set[str]) -> tuple[str | None, str | None]:
+    """Split a schematic IC pin token like 'PHASE1 18' or 'VIN12' into (label, pin_num)."""
+    m_sp = re.match(r"^([A-Za-z][A-Za-z0-9_#/-]*?)\s+(\d{1,3})$", tok)
+    if m_sp and m_sp.group(2) in valid_pins:
+        return m_sp.group(1), m_sp.group(2)
+
+    m_cat = re.match(r"^([A-Za-z][A-Za-z0-9_#/-]*?)(\d{1,3})$", tok)
+    if not m_cat:
+        return None, None
+    prefix, digits = m_cat.group(1), m_cat.group(2)
+    for split_i in range(max(0, len(digits) - 3), len(digits)):
+        cand_pin = digits[split_i:]
+        cand_lbl = prefix + digits[:split_i]
+        if cand_pin in valid_pins and cand_lbl:
+            return cand_lbl, cand_pin
+    return None, None
+
+
+def _classify_ic_pin_role(label: str) -> str | None:
+    for role, pat in _PIN_ROLE_PATTERNS:
+        if pat.match(label):
+            return role
+    return None
+
+
+def _is_power_rail_net(net: str) -> bool:
+    u = _net_base(net).upper()
+    return bool(u) and u not in _GND_OR_NC and not _is_gate_or_signal_net(net)
+
+
+def _trace_coil_output(
+    board: ParsedBoard, sw_net: str
+) -> tuple[str, str, str, str] | None:
+    """Follow a regulator switching node across a buck inductor to its regulated output net."""
+    for pin_entry in board.nets.get(sw_net, []):
+        if pin_entry.get("kind") != "inductor":
+            continue
+        coil_name = pin_entry["part"]
+        coil = board.parts.get(coil_name)
+        if not coil:
+            continue
+        coil_pins = coil.get("pins") or []
+        in_pins = [p["pin"] for p in coil_pins if p["net"] == sw_net]
+        out_pins = [p for p in coil_pins if p["net"] != sw_net and _is_power_rail_net(p["net"])]
+        if out_pins:
+            out_pin_nums = ",".join(dict.fromkeys(p["pin"] for p in out_pins[:2]))
+            in_pin_nums = ",".join(dict.fromkeys(in_pins[:2])) or "?"
+            return (coil_name, out_pins[0]["net"], in_pin_nums, out_pin_nums)
+    return None
+
+
+def _detect_mosfet_layout(part: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect single-8, load-switch-8, half-bridge-10, or 3-pin MOSFET footprint from pin nets."""
+    pins = part.get("pins") or []
+    if not pins:
+        return None
+    by_p = {str(p["pin"]): p for p in pins}
+
+    if len(pins) == 8 and set(by_p) == {"1", "2", "3", "4", "5", "6", "7", "8"}:
+        s_nets = {by_p[n]["net"] for n in ("1", "2", "3")}
+        d_nets = {by_p[n]["net"] for n in ("5", "6", "7", "8")}
+        g_net = by_p["4"]["net"]
+        if len(s_nets) == 1 and len(d_nets) == 1 and s_nets != d_nets and g_net not in s_nets and g_net not in d_nets:
+            s_net = next(iter(s_nets))
+            d_net = next(iter(d_nets))
+            if _net_base(s_net).upper() not in _GND_OR_NC or _net_base(d_net).upper() not in _GND_OR_NC:
+                return {
+                    "layout": "single8",
+                    "s_pins": ["1", "2", "3"],
+                    "d_pins": ["5", "6", "7", "8"],
+                    "g_pins": ["4"],
+                    "s_net": s_net,
+                    "d_net": d_net,
+                    "g_net": g_net,
+                }
+        # 8-pin Load-Switch / WDFN MOSFET (e.g. Q9601: 1,2,5,6,7=IN, 3=G, 4,8=OUT)
+        g_pin = next(
+            (p["pin"] for p in pins if re.search(r"(GATE|DRV|_G$)", p["net"], re.IGNORECASE)),
+            None,
+        )
+        if g_pin:
+            clusters: dict[str, list[str]] = {}
+            for p in pins:
+                if p["pin"] == g_pin or _net_base(p["net"]).upper() in _GND_OR_NC:
+                    continue
+                clusters.setdefault(p["net"], []).append(str(p["pin"]))
+            if len(clusters) == 2:
+                items = sorted(clusters.items(), key=lambda kv: -len(kv[1]))
+                return {
+                    "layout": "loadsw8",
+                    "s_pins": items[0][1],
+                    "d_pins": items[1][1],
+                    "g_pins": [str(g_pin)],
+                    "s_net": items[0][0],
+                    "d_net": items[1][0],
+                    "g_net": by_p[str(g_pin)]["net"],
+                }
+
+    if len(pins) == 10 and set(by_p) == {str(i) for i in range(1, 11)}:
+        hi_in = {by_p[n]["net"] for n in ("2", "3", "4", "10")}
+        lo_gnd = {by_p[n]["net"] for n in ("5", "6", "7")}
+        if len(hi_in) == 1 and len(lo_gnd) == 1 and "GND" in next(iter(lo_gnd)).upper():
+            return {
+                "layout": "halfbridge10",
+                "in_pins": ["2", "3", "4", "10"],
+                "sw_pins": ["9"],
+                "gh_pins": ["1"],
+                "gl_pins": ["8"],
+                "gnd_pins": ["5", "6", "7"],
+                "in_net": next(iter(hi_in)),
+                "sw_net": by_p["9"]["net"],
+                "gh_net": by_p["1"]["net"],
+                "gl_net": by_p["8"]["net"],
+            }
+
+    if part.get("kind") == "mosfet" and len(pins) == 3:
+        g_pin = next((str(p["pin"]) for p in pins if re.search(r"(GATE|DRV|_G$)", p["net"], re.IGNORECASE)), "1")
+        rem = [p for p in pins if str(p["pin"]) != g_pin]
+        if len(rem) == 2 and rem[0]["net"] != rem[1]["net"]:
+            return {
+                "layout": "sot23_3",
+                "s_pins": [str(rem[0]["pin"])],
+                "d_pins": [str(rem[1]["pin"])],
+                "g_pins": [g_pin],
+                "s_net": rem[0]["net"],
+                "d_net": rem[1]["net"],
+                "g_net": by_p[g_pin]["net"],
+            }
+    return None
+
+
+def _extract_verified_power_flow(
+    board: ParsedBoard | None,
+    schematic: ParsedSchematic | None,
+) -> dict[str, Any]:
+    """Derive verified directional power-flow edges (ICs + MOSFETs + coils) from schematic & boardview."""
+    if not board or not schematic:
+        return {
+            "mode": "unverified",
+            "direction_verified": False,
+            "warning": "Both a boardview and a selectable-text schematic PDF are required to prove power-flow direction.",
+            "regulators_count": 0,
+            "mosfets_count": 0,
+            "edges": [],
+        }
+    if not schematic.has_selectable_text:
+        return {
+            "mode": "unverified",
+            "direction_verified": False,
+            "warning": "Schematic PDF appears scanned/image-only (no selectable pin text); power-flow direction cannot be verified.",
+            "regulators_count": 0,
+            "mosfets_count": 0,
+            "edges": [],
+        }
+    if not schematic.ic_pin_tokens:
+        return {
+            "mode": "unverified",
+            "direction_verified": False,
+            "warning": "No IC pin-role geometry could be extracted from schematic text; power-flow direction cannot be verified.",
+            "regulators_count": 0,
+            "mosfets_count": 0,
+            "edges": [],
+        }
+
+    by_base_part: dict[str, dict[str, Any]] = {}
+    for pname, pobj in board.parts.items():
+        base = _net_base(pname).upper()
+        prev = by_base_part.get(base)
+        if not prev or len(pobj.get("pins") or []) > len(prev.get("pins") or []):
+            by_base_part[base] = pobj
+
+    edges: list[dict[str, Any]] = []
+    seen_edge_keys: set[tuple[str, str, str, str]] = set()
+    regulators_used: set[str] = set()
+    mosfets_used: set[str] = set()
+    gate_driven_ic: dict[str, tuple[str, int]] = {}  # gate_net_upper -> (ic_name, page)
+
+    def _append_edge(edge: dict[str, Any]) -> None:
+        ekey = (edge["from_rail"], edge["to_rail"], edge["via_component"], edge["ic"])
+        if ekey not in seen_edge_keys:
+            seen_edge_keys.add(ekey)
+            edges.append(edge)
+
+    for ic_key, info in schematic.ic_pin_tokens.items():
+        part = by_base_part.get(ic_key)
+        if not part or len(part.get("pins") or []) < 5:
+            continue
+        # Skip single/half-bridge MOSFETs that happen to carry PU* designators
+        if _detect_mosfet_layout(part):
+            continue
+        pins_by_num = {p["pin"]: p["net"] for p in part["pins"]}
+        valid_pins = set(pins_by_num.keys())
+
+        roles: dict[str, list[tuple[str, str, str]]] = {}
+        for tok in info.get("tokens") or []:
+            lbl, pnum = _split_ic_pin_token(tok, valid_pins)
+            if not lbl or not pnum:
+                continue
+            role = _classify_ic_pin_role(lbl)
+            if not role:
+                continue
+            net_name = pins_by_num[pnum]
+            if _net_base(net_name).upper() in _GND_OR_NC:
+                continue
+            roles.setdefault(role, []).append((lbl, pnum, net_name))
+
+        in_pins = [item for item in roles.get("input", []) if _is_power_rail_net(item[2])]
+        sw_pins = roles.get("sw", [])
+        ldo_pins = [item for item in roles.get("ldo", []) if _is_power_rail_net(item[2])]
+        gate_pins_ic = roles.get("gate", [])
+        if not in_pins or not (sw_pins or ldo_pins or gate_pins_ic):
+            continue
+
+        page_num = int(info.get("page") or 0)
+        for _, _, gnet in gate_pins_ic:
+            gate_driven_ic[gnet.upper()] = (part["name"], page_num)
+
+        primary_in_lbl, primary_in_pin, primary_in_net = in_pins[0]
+        en_nets = list(dict.fromkeys(item[2] for item in roles.get("enable", [])))[:3]
+        pg_nets = list(dict.fromkeys(item[2] for item in roles.get("pgood", [])))[:2]
+
+        for _, sw_pin, sw_net in sw_pins:
+            traced = _trace_coil_output(board, sw_net)
+            if traced:
+                coil_name, out_net, coil_in_pin, coil_out_pin = traced
+                if _net_base(out_net).upper() == _net_base(primary_in_net).upper():
+                    continue
+                regulators_used.add(part["name"])
+                _append_edge(
+                    {
+                        "from_rail": primary_in_net,
+                        "sw_rail": sw_net,
+                        "to_rail": out_net,
+                        "via_component": coil_name,
+                        "ic": part["name"],
+                        "ic_page": page_num,
+                        "in_label": primary_in_lbl,
+                        "ic_in_pin": primary_in_pin,
+                        "ic_sw_pin": sw_pin,
+                        "in_pin": f"Pin {coil_in_pin}",
+                        "out_pin": f"Pin {coil_out_pin}",
+                        "gate_pin": None,
+                        "flow_kind": "Buck Inductor Output",
+                        "en_nets": en_nets,
+                        "pgood_nets": pg_nets,
+                    }
+                )
+
+        for out_lbl, out_pin, out_net in ldo_pins:
+            if _net_base(out_net).upper() == _net_base(primary_in_net).upper():
+                continue
+            regulators_used.add(part["name"])
+            _append_edge(
+                {
+                    "from_rail": primary_in_net,
+                    "sw_rail": None,
+                    "to_rail": out_net,
+                    "via_component": part["name"],
+                    "ic": part["name"],
+                    "ic_page": page_num,
+                    "in_label": primary_in_lbl,
+                    "ic_in_pin": primary_in_pin,
+                    "ic_sw_pin": None,
+                    "in_pin": f"Pin {primary_in_pin}",
+                    "out_pin": f"Pin {out_pin} ({out_lbl})",
+                    "gate_pin": None,
+                    "flow_kind": "LDO / Direct Output",
+                    "en_nets": en_nets,
+                    "pgood_nets": pg_nets,
+                }
+            )
+
+    # Trace power MOSFETs (driven high-side/half-bridge FETs + input/load-switch FETs) pin-by-pin
+    rail_net_set = {_net_base(r["net"]).upper() for r in board.power_rails}
+    for pname, part in board.parts.items():
+        layout = _detect_mosfet_layout(part)
+        if not layout:
+            continue
+        kind_l = layout["layout"]
+        if kind_l == "halfbridge10":
+            gh_u = layout["gh_net"].upper()
+            gl_u = layout["gl_net"].upper()
+            ctrl_ic, ctrl_pg = gate_driven_ic.get(gh_u) or gate_driven_ic.get(gl_u) or (pname, 0)
+            traced = _trace_coil_output(board, layout["sw_net"])
+            to_rail = traced[1] if traced else layout["sw_net"]
+            mosfets_used.add(pname)
+            _append_edge(
+                {
+                    "from_rail": layout["in_net"],
+                    "sw_rail": layout["sw_net"],
+                    "to_rail": to_rail,
+                    "via_component": pname,
+                    "coil_component": traced[0] if traced else None,
+                    "ic": ctrl_ic,
+                    "ic_page": ctrl_pg,
+                    "in_pin": f"IN (Pin {','.join(layout['in_pins'])})",
+                    "out_pin": f"SW (Pin {','.join(layout['sw_pins'])})",
+                    "gate_pin": f"GH:Pin 1 ({layout['gh_net']}) / GL:Pin 8 ({layout['gl_net']})",
+                    "flow_kind": "Half-Bridge MOSFET (IN -> GH/GL -> SW)",
+                    "en_nets": [],
+                    "pgood_nets": [],
+                }
+            )
+        elif kind_l in {"single8", "loadsw8"}:
+            s_net = layout["s_net"]
+            d_net = layout["d_net"]
+            g_net = layout["g_net"]
+            s_base = _net_base(s_net).upper()
+            d_base = _net_base(d_net).upper()
+            if s_base in _GND_OR_NC or d_base in _GND_OR_NC:
+                # Low-side sync FET (S=GND, D=SW); still link if driven by a known regulator gate
+                if g_net.upper() in gate_driven_ic:
+                    ctrl_ic, ctrl_pg = gate_driven_ic[g_net.upper()]
+                    sw_net = d_net if s_base in _GND_OR_NC else s_net
+                    mosfets_used.add(pname)
+                    _append_edge(
+                        {
+                            "from_rail": "GND",
+                            "sw_rail": sw_net,
+                            "to_rail": sw_net,
+                            "via_component": pname,
+                            "ic": ctrl_ic,
+                            "ic_page": ctrl_pg,
+                            "in_pin": f"S (Pin {','.join(layout['s_pins'])})",
+                            "out_pin": f"D (Pin {','.join(layout['d_pins'])})",
+                            "gate_pin": f"G (Pin {','.join(layout['g_pins'])}: {g_net})",
+                            "flow_kind": "Low-Side Sync MOSFET (G -> SW)",
+                            "en_nets": [],
+                            "pgood_nets": [],
+                        }
+                    )
+                continue
+
+            ctrl_ic, ctrl_pg = gate_driven_ic.get(g_net.upper(), (pname, 0))
+            is_power_switch = (
+                g_net.upper() in gate_driven_ic
+                or (s_base in rail_net_set and d_base in rail_net_set)
+                or bool(re.search(r"(VBUS|DC_IN|AD\+|SDC_IN|VSYS|DCBAT|VCC3|VCC5|1D35V)", f"{s_base} {d_base}"))
+            )
+            if not is_power_switch:
+                continue
+
+            # Determine upstream -> downstream orientation (high-V / ALW / S5 / VBUS_F -> downstream)
+            s_rank = _rail_upstream_rank(s_net, d_net)
+            if s_rank >= 0:
+                from_r, to_r = s_net, d_net
+                in_role, in_p = ("IN" if kind_l == "loadsw8" else "S"), layout["s_pins"]
+                out_role, out_p = ("OUT" if kind_l == "loadsw8" else "D"), layout["d_pins"]
+            else:
+                from_r, to_r = d_net, s_net
+                in_role, in_p = ("OUT" if kind_l == "loadsw8" else "D"), layout["d_pins"]
+                out_role, out_p = ("IN" if kind_l == "loadsw8" else "S"), layout["s_pins"]
+
+            mosfets_used.add(pname)
+            _append_edge(
+                {
+                    "from_rail": from_r,
+                    "sw_rail": to_r if g_net.upper() in gate_driven_ic else None,
+                    "to_rail": to_r,
+                    "via_component": pname,
+                    "ic": ctrl_ic,
+                    "ic_page": ctrl_pg,
+                    "in_pin": f"{in_role} (Pin {','.join(in_p)})",
+                    "out_pin": f"{out_role} (Pin {','.join(out_p)})",
+                    "gate_pin": f"G (Pin {','.join(layout['g_pins'])}: {g_net})",
+                    "flow_kind": "MOSFET Switch (Pin-to-Pin)",
+                    "en_nets": [],
+                    "pgood_nets": [],
+                }
+            )
+
+    if not edges:
+        return {
+            "mode": "unverified",
+            "direction_verified": False,
+            "warning": "No complete regulator/MOSFET input-to-output path matched between schematic and boardview.",
+            "regulators_count": 0,
+            "mosfets_count": 0,
+            "edges": [],
+        }
+
+    return {
+        "mode": "verified_pin_flow",
+        "direction_verified": True,
+        "warning": None,
+        "regulators_count": len(regulators_used),
+        "mosfets_count": len(mosfets_used),
+        "edges": edges,
+    }
+
+
+def _rail_upstream_rank(net_a: str, net_b: str) -> int:
+    """Return +1 if net_a is upstream of net_b, -1 if net_b is upstream of net_a."""
+    def _score(n: str) -> int:
+        u = _net_base(n).upper()
+        if any(k in u for k in ("DC_IN", "DCIN", "VBUS20", "AD+")):
+            return 100
+        if any(k in u for k in ("VBUS_F", "SDC_IN")):
+            return 90
+        if any(k in u for k in ("VBUS", "VSYS_OUT")):
+            return 80
+        if any(k in u for k in ("DCBATOUT", "VSYS", "VIN", "B+")):
+            return 70
+        if any(k in u for k in ("VCC3M", "VCC5M", "VALW", "3D3V_S5", "5V_S5", "1D35V_S3")):
+            return 50
+        if any(k in u for k in ("_LL", "_PH", "_SW", "PHASE")):
+            return 30
+        if any(k in u for k in ("VCC3B", "VCC5B", "VCC3P", "_S0", "VGA_S0")):
+            return 20
+        return 40
+    return 1 if _score(net_a) >= _score(net_b) else -1
+
+
+def _inject_mosfet_nodes(
+    board: ParsedBoard | None,
+    nodes: list[dict[str, Any]],
+    power_flow: dict[str, Any],
+) -> None:
+    """Insert verified power MOSFET nodes immediately upstream of their driven coils/rails."""
+    if not board:
+        return
+    edges = power_flow.get("edges") or []
+    existing_comps = {_net_base(n.get("component", "")).upper() for n in nodes}
+    by_rail_base: dict[str, dict[str, Any]] = {}
+    by_comp_base: dict[str, dict[str, Any]] = {}
+    for n in nodes:
+        by_rail_base.setdefault(_net_base(n.get("rail", "")).upper(), n)
+        by_comp_base.setdefault(_net_base(n.get("component", "")).upper(), n)
+
+    to_insert: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for edge in edges:
+        if "MOSFET" not in (edge.get("flow_kind") or ""):
+            continue
+        if _net_base(edge.get("from_rail", "")).upper() in _GND_OR_NC:
+            continue
+        comp = edge["via_component"]
+        comp_base = _net_base(comp).upper()
+        if comp_base in existing_comps:
+            continue
+        part = board.parts.get(comp)
+        if not part:
+            continue
+
+        coil_base = _net_base(edge.get("coil_component") or "").upper()
+        target_node = (
+            by_comp_base.get(coil_base)
+            or by_rail_base.get(_net_base(edge["to_rail"]).upper())
+            or by_rail_base.get(_net_base(edge.get("sw_rail") or "").upper())
+        )
+        if not target_node:
+            continue
+
+        out_net = edge.get("sw_rail") or edge["to_rail"]
+        _, pin_detail = _describe_part_pins(part, edge["from_rail"])
+        bv_pins, pin_anchors = _build_pin_metadata(part, edge["from_rail"], out_net=out_net)
+        if edge.get("gate_pin"):
+            pin_detail = f"{pin_detail} | Gate: {edge['gate_pin']}"
+
+        src_node = by_rail_base.get(_net_base(edge["from_rail"]).upper())
+        parents = [src_node["id"]] if src_node and src_node["id"] != target_node["id"] else []
+
+        mos_id = f"fet_{re.sub(r'[^a-zA-Z0-9]+', '_', comp).strip('_').lower()}"
+        mos_node = {
+            "id": mos_id,
+            "stage": target_node["stage"],
+            "role": "MOSFET",
+            "rail": out_net,
+            "title": f"Power MOSFET ({comp})",
+            "expected_v": _guess_voltage_from_name(edge["from_rail"]),
+            "diode_mode": "0.350V - 0.550V",
+            "min_ohms": "> 10 Ω",
+            "mode": "DC Volts",
+            "component": comp,
+            "pin": edge.get("in_pin", "Pin 1"),
+            "pin_detail": pin_detail,
+            "side": part.get("side", "Top"),
+            "ic_part": edge["ic"],
+            "real_components": {"mosfets": [comp]},
+            "route_hops": [],
+            "schematic_pages": [edge["ic_page"]] if edge.get("ic_page") else [],
+            "boardview_pins": bv_pins,
+            "pin_anchors": pin_anchors,
+            "parents": parents,
+            "flow_verified": True,
+            "flow_from": edge["from_rail"],
+            "flow_via": comp,
+            "flow_ic": edge["ic"],
+            "flow_page": edge.get("ic_page", 0),
+            "confirmed_in_files": True,
+            "notes": pin_detail,
+        }
+        existing_comps.add(comp_base)
+        to_insert.append((target_node["id"], target_node, mos_node))
+
+    for target_id, target_node, mos_node in to_insert:
+        idx = next((i for i, n in enumerate(nodes) if n["id"] == target_id), len(nodes))
+        nodes.insert(idx, mos_node)
+        if mos_node["id"] not in target_node.get("parents", []):
+            target_node.setdefault("parents", []).append(mos_node["id"])
+
+
+def _apply_verified_power_flow(nodes: list[dict[str, Any]], power_flow: dict[str, Any]) -> None:
+    """Annotate matching sequence nodes with verified directional flow and fix coil In->Out labels."""
+    edges = power_flow.get("edges") or []
+    if not edges:
+        return
+
+    by_rail_base: dict[str, list[dict[str, Any]]] = {}
+    for n in nodes:
+        by_rail_base.setdefault(_net_base(n.get("rail", "")).upper(), []).append(n)
+
+    edges_by_to: dict[str, dict[str, Any]] = {}
+    edges_by_via: dict[str, dict[str, Any]] = {}
+    for edge in edges:
+        edges_by_to.setdefault(_net_base(edge["to_rail"]).upper(), edge)
+        edges_by_via.setdefault(_net_base(edge["via_component"]).upper(), edge)
+
+    for n in nodes:
+        if n.get("is_shunt"):
+            continue
+        comp_base = _net_base(n.get("component", "")).upper()
+        rail_base = _net_base(n.get("rail", "")).upper()
+        edge = edges_by_via.get(comp_base) or edges_by_to.get(rail_base)
+        if not edge:
+            continue
+
+        n["flow_verified"] = True
+        n["flow_from"] = edge["from_rail"]
+        n["flow_via"] = edge["via_component"]
+        n["flow_ic"] = edge["ic"]
+        n["flow_page"] = edge["ic_page"]
+        if edge.get("en_nets"):
+            n["flow_en"] = edge["en_nets"]
+        if edge.get("pgood_nets"):
+            n["flow_pgood"] = edge["pgood_nets"]
+
+        if (
+            edge.get("flow_kind") == "Buck Inductor Output"
+            and edge.get("sw_rail")
+            and comp_base == _net_base(edge["via_component"]).upper()
+        ):
+            v_out = _guess_voltage_from_name(edge["to_rail"])
+            out_desc = f"{edge['to_rail']}: {v_out}" if v_out != "Verify in Schematic" else edge["to_rail"]
+            n["pin_detail"] = f"In: {edge['in_pin']} ({edge['sw_rail']}: SW) -> Out: {edge['out_pin']} ({out_desc})"
+            # Flip pin anchors on buck coil so IN = SW pin and OUT = regulated VOUT pin
+            pins_list = n.get("boardview_pins") or []
+            sw_u = edge["sw_rail"].upper()
+            to_u = edge["to_rail"].upper()
+            in_pts = [p for p in pins_list if (p.get("net") or "").upper() == sw_u]
+            out_pts = [p for p in pins_list if (p.get("net") or "").upper() == to_u]
+            for p in in_pts:
+                p["role"] = "SW"
+            for p in out_pts:
+                p["role"] = "OUT"
+            if in_pts or out_pts:
+                anchors = dict(n.get("pin_anchors") or {})
+                if in_pts:
+                    anchors["in"] = _anchor_from_pins(in_pts, "SW", edge["sw_rail"])
+                if out_pts:
+                    anchors["out"] = _anchor_from_pins(out_pts, "OUT", edge["to_rail"])
+                n["pin_anchors"] = anchors
+
+        for src_node in by_rail_base.get(_net_base(edge["from_rail"]).upper(), []):
+            if src_node.get("is_shunt"):
+                continue
+            if src_node["id"] != n["id"] and src_node["id"] not in n.get("parents", []):
+                # Avoid creating direct 2-node cycles
+                if n["id"] not in src_node.get("parents", []):
+                    n.setdefault("parents", []).append(src_node["id"])
+
+
+def _anchor_from_pins(pins: list[dict[str, Any]], label: str, net: str) -> dict[str, Any]:
+    """Compute physical centroid anchor dict from one or more pin records."""
+    xs = [float(p.get("x", 0)) for p in pins]
+    ys = [float(p.get("y", 0)) for p in pins]
+    pin_nums = ",".join(dict.fromkeys(str(p.get("pin", "")) for p in pins[:4] if p.get("pin")))
+    return {
+        "pin": pin_nums or "1",
+        "label": label,
+        "net": net,
+        "x": round(sum(xs) / len(xs), 1) if xs else 0.0,
+        "y": round(sum(ys) / len(ys), 1) if ys else 0.0,
+    }
+
+
+def _build_pin_metadata(
+    part: dict[str, Any],
+    primary_net: str,
+    out_net: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build enriched boardview_pins (with net & S/G/D/GH/GL/SW/IN/OUT roles) and pin_anchors."""
+    pins = part.get("pins") or []
+    kind = part.get("kind", "other")
+    side_default = part.get("side", "Top")
+    if not pins:
+        return ([], {})
+
+    fet_layout = _detect_mosfet_layout(part)
+    p_u = primary_net.upper()
+    o_u = out_net.upper() if out_net else None
+
+    enriched: list[dict[str, Any]] = []
+    if fet_layout:
+        lkind = fet_layout["layout"]
+        if lkind == "halfbridge10":
+            in_set = set(fet_layout["in_pins"])
+            sw_set = set(fet_layout["sw_pins"])
+            gh_set = set(fet_layout["gh_pins"])
+            gl_set = set(fet_layout["gl_pins"])
+            gnd_set = set(fet_layout["gnd_pins"])
+            for p in pins[:16]:
+                pnum = str(p["pin"])
+                role = (
+                    "IN" if pnum in in_set else
+                    "SW" if pnum in sw_set else
+                    "GH" if pnum in gh_set else
+                    "GL" if pnum in gl_set else
+                    "GND" if pnum in gnd_set else "PIN"
+                )
+                enriched.append({
+                    "part": part["name"], "kind": "mosfet", "pin": pnum,
+                    "net": p.get("net", ""), "role": role,
+                    "side": p.get("side", side_default),
+                    "x": p.get("x", part.get("x", 0)), "y": p.get("y", part.get("y", 0)),
+                })
+            anchors: dict[str, Any] = {}
+            in_pts = [p for p in enriched if p["role"] == "IN"]
+            sw_pts = [p for p in enriched if p["role"] == "SW"]
+            gh_pts = [p for p in enriched if p["role"] in {"GH", "GL"}]
+            if in_pts:
+                anchors["in"] = _anchor_from_pins(in_pts, "IN", fet_layout["in_net"])
+            if sw_pts:
+                anchors["out"] = _anchor_from_pins(sw_pts, "SW", fet_layout["sw_net"])
+            if gh_pts:
+                anchors["gate"] = _anchor_from_pins(gh_pts[:1], "G", gh_pts[0]["net"])
+            return (enriched, anchors)
+
+        s_set = set(fet_layout["s_pins"])
+        d_set = set(fet_layout["d_pins"])
+        g_set = set(fet_layout["g_pins"])
+        for p in pins[:16]:
+            pnum = str(p["pin"])
+            pnet = p.get("net", "")
+            role = "G" if pnum in g_set else ("S" if pnum in s_set else "D" if pnum in d_set else "PIN")
+            if _net_base(pnet).upper() in _GND_OR_NC:
+                role = "GND"
+            enriched.append({
+                "part": part["name"], "kind": "mosfet", "pin": pnum,
+                "net": pnet, "role": role,
+                "side": p.get("side", side_default),
+                "x": p.get("x", part.get("x", 0)), "y": p.get("y", part.get("y", 0)),
+            })
+        anchors = {}
+        in_pts = [p for p in enriched if (p["net"] or "").upper() == p_u and p["role"] not in {"G", "GND"}]
+        if not in_pts:
+            in_pts = [p for p in enriched if p["role"] in {"S", "D"}]
+        out_pts = [
+            p for p in enriched
+            if (p["net"] or "").upper() != p_u and p["role"] not in {"G", "GND"}
+            and (not o_u or (p["net"] or "").upper() == o_u)
+        ]
+        g_pts = [p for p in enriched if p["role"] == "G"]
+        if in_pts:
+            anchors["in"] = _anchor_from_pins(in_pts, in_pts[0]["role"], in_pts[0]["net"])
+        if out_pts:
+            anchors["out"] = _anchor_from_pins(out_pts, out_pts[0]["role"], out_pts[0]["net"])
+        elif in_pts:
+            anchors["out"] = anchors["in"]
+        if g_pts:
+            anchors["gate"] = _anchor_from_pins(g_pts, "G", g_pts[0]["net"])
+        return (enriched, anchors)
+
+    for p in pins[:16]:
+        pnum = str(p["pin"])
+        pnet = p.get("net", "")
+        pnet_u = pnet.upper()
+        role = "PIN"
+        if pnet_u in _GND_OR_NC:
+            role = "GND" if "GND" in pnet_u else "NC"
+        elif kind == "capacitor":
+            role = "+" if pnet_u == p_u else "OUT"
+        elif kind in {"inductor", "fuse", "resistor", "jumper", "diode"}:
+            if pnet_u == p_u:
+                role = "IN"
+            elif o_u and pnet_u == o_u:
+                role = "OUT"
+            else:
+                role = "OUT"
+        else:
+            if pnet_u == p_u:
+                role = "IN"
+            elif o_u and pnet_u == o_u:
+                role = "OUT"
+
+        enriched.append(
+            {
+                "part": part["name"],
+                "kind": kind,
+                "pin": pnum,
+                "net": pnet,
+                "role": role,
+                "side": p.get("side", side_default),
+                "x": p.get("x", part.get("x", 0)),
+                "y": p.get("y", part.get("y", 0)),
+            }
+        )
+
+    anchors = {}
+    in_pins = [p for p in enriched if (p["net"] or "").upper() == p_u and p["role"] not in {"G", "GND", "NC"}]
+    if not in_pins:
+        in_pins = [p for p in enriched if p["role"] not in {"G", "GND", "NC"}]
+
+    if kind in {"inductor", "fuse", "resistor", "jumper", "diode"}:
+        out_pins = [
+            p
+            for p in enriched
+            if (p["net"] or "").upper() != p_u and p["role"] not in {"GND", "NC"}
+        ]
+        if in_pins:
+            anchors["in"] = _anchor_from_pins(in_pins, "IN", primary_net)
+        if out_pins:
+            anchors["out"] = _anchor_from_pins(out_pins, "OUT", out_pins[0]["net"])
+        elif in_pins:
+            anchors["out"] = anchors["in"]
+    else:
+        if in_pins:
+            anchors["in"] = _anchor_from_pins(in_pins, in_pins[0]["role"], primary_net)
+            anchors["out"] = anchors["in"]
+
+    return (enriched, anchors)
+
+
 def _describe_part_pins(part: dict[str, Any], primary_net: str) -> tuple[str, str]:
     """Return (primary_pin_label, full_bench_pin_detail) for a physical component."""
     pins = part.get("pins") or []
@@ -485,28 +1242,29 @@ def _describe_part_pins(part: dict[str, Any], primary_net: str) -> tuple[str, st
     in_pins = [p["pin"] for p in pins if p["net"].upper() == primary_net.upper()]
     primary_pin = f"Pin {','.join(in_pins[:3])}" if in_pins else f"Pin {pins[0]['pin']}"
 
-    if kind == "mosfet":
-        gate_pins = [
-            p["pin"]
-            for p in pins
-            if re.search(r"(GATE|DRV|_G$|^G\d|G2_)", p["net"], re.IGNORECASE)
-        ]
-        if not gate_pins and len(pins) <= 8:
-            gate_pins = [p["pin"] for p in pins if p["pin"] == "4"]
-        other_power = [
-            p
-            for p in pins
-            if p["net"].upper() != primary_net.upper()
-            and p["pin"] not in gate_pins
-            and p["net"].upper() not in {"GND", "NC"}
-        ]
+    fet_layout = _detect_mosfet_layout(part)
+    if fet_layout or kind == "mosfet":
+        enriched, _ = _build_pin_metadata(part, primary_net)
+        if fet_layout and fet_layout["layout"] == "halfbridge10":
+            return (
+                f"Pin {','.join(fet_layout['in_pins'])}",
+                f"In: Pin {','.join(fet_layout['in_pins'])} ({fet_layout['in_net']}) | "
+                f"GH: Pin 1 / GL: Pin 8 | SW: Pin 9 ({fet_layout['sw_net']})",
+            )
+        in_e = [p for p in enriched if (p["net"] or "").upper() == primary_net.upper() and p["role"] not in {"G", "GND", "NC"}]
+        g_e = [p for p in enriched if p["role"] == "G"]
+        out_e = [p for p in enriched if (p["net"] or "").upper() != primary_net.upper() and p["role"] not in {"G", "GND", "NC"}]
+        in_role = in_e[0]["role"] if in_e else "IN"
+        out_role = out_e[0]["role"] if out_e else "OUT"
+        in_nums = ",".join(p["pin"] for p in in_e[:4]) or (",".join(in_pins[:3]) or pins[0]["pin"])
+        g_nums = ",".join(p["pin"] for p in g_e[:2]) or "4"
         v_in = _guess_voltage_from_name(primary_net)
         in_v = v_in if v_in != "Verify in Schematic" else primary_net
-        s_txt = f"In: Pin {','.join(in_pins[:3]) or pins[0]['pin']} ({in_v})"
-        g_txt = f"Gate: Pin {','.join(gate_pins[:2]) or '4'}"
+        s_txt = f"In [{in_role}]: Pin {in_nums} ({in_v})"
+        g_txt = f"G: Pin {g_nums}"
         d_txt = (
-            f"Out: Pin {','.join(p['pin'] for p in other_power[:3])} ({other_power[0]['net']})"
-            if other_power
+            f"Out [{out_role}]: Pin {','.join(p['pin'] for p in out_e[:4])} ({out_e[0]['net']})"
+            if out_e
             else ""
         )
         detail = " | ".join(x for x in (s_txt, g_txt, d_txt) if x)
@@ -545,12 +1303,13 @@ def _trace_g3_input_steps(
     dc_in_net: str,
     b_plus_net: str | None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """Trace real physical G3 input path: DC-IN Pin -> Cap -> Fuse/Coil -> MOSFET1 -> MOSFET2 -> CSR."""
+    """Trace real physical G3 input path: DC-IN Pin -> Fuse/Coil -> MOSFET1 -> MOSFET2 -> CSR."""
     steps: list[dict[str, Any]] = []
     used_parts: set[str] = set()
     visited_nets: set[str] = {dc_in_net}
     current_net = dc_in_net
     mosfet_count = 0
+    last_series_id: str | None = None
 
     def _add_step(
         step_id: str,
@@ -560,9 +1319,16 @@ def _trace_g3_input_steps(
         expected_v: str,
         diode_mode: str,
         mode: str = "DC Volts",
+        out_net: str | None = None,
+        is_shunt: bool = False,
     ) -> None:
+        nonlocal last_series_id
         used_parts.add(part["name"])
         pin_lbl, pin_detail = _describe_part_pins(part, net_name)
+        enriched_pins, pin_anchors = _build_pin_metadata(part, net_name, out_net=out_net)
+        parents = [] if is_shunt else ([last_series_id] if last_series_id else [])
+        if not is_shunt:
+            last_series_id = step_id
         steps.append(
             {
                 "id": step_id,
@@ -578,28 +1344,20 @@ def _trace_g3_input_steps(
                 "pin": pin_lbl,
                 "pin_detail": pin_detail,
                 "side": part.get("side", "Top"),
-                "ic_part": part["kind"].upper(),
+                "ic_part": "MOSFET" if _detect_mosfet_layout(part) else part["kind"].upper(),
                 "real_components": {},
                 "route_hops": [],
                 "schematic_pages": [],
-                "boardview_pins": [
-                    {
-                        "part": part["name"],
-                        "kind": part["kind"],
-                        "pin": p["pin"],
-                        "side": p.get("side", part.get("side", "Top")),
-                        "x": p.get("x", part.get("x", 0)),
-                        "y": p.get("y", part.get("y", 0)),
-                    }
-                    for p in (part.get("pins") or [])[:12]
-                ],
-                "parents": [steps[-1]["id"]] if steps else [],
+                "boardview_pins": enriched_pins,
+                "pin_anchors": pin_anchors,
+                "is_shunt": is_shunt,
+                "parents": parents,
                 "confirmed_in_files": True,
                 "notes": pin_detail,
             }
         )
 
-    for hop in range(5):
+    for hop in range(6):
         net_pins = board.nets.get(current_net, [])
         parts_on_net: list[dict[str, Any]] = []
         seen_names: set[str] = set()
@@ -612,17 +1370,33 @@ def _trace_g3_input_steps(
                 seen_names.add(pname)
                 parts_on_net.append(pobj)
 
-        # 1. Input connector/jumper on initial DC-IN net
+        # 1. Input connector/jumper on initial DC-IN net (also handles DCIN1 jack labeled 'other')
         if hop == 0:
-            conn = next((p for p in parts_on_net if p["kind"] in {"connector", "jumper"}), None)
+            conn = next(
+                (
+                    p
+                    for p in parts_on_net
+                    if p["kind"] in {"connector", "jumper"}
+                    or p["name"].upper().startswith(("DCIN", "JDC", "JUSBC", "CN"))
+                ),
+                None,
+            )
             if conn:
                 _add_step("dc_in", "DC-IN PIN", conn, current_net, "19.0V - 20.5V", "0.420V - 0.650V")
 
-        # 2. Representative decoupling/filter capacitor on this net
+        # 2. Representative decoupling/filter capacitor on this net (shunt only — never breaks series flow)
         cap = next((p for p in parts_on_net if p["kind"] == "capacitor"), None)
         if cap:
             step_id = "dc_in" if not steps else f"g3_cap_{hop}_{cap['name'].lower()}"
-            _add_step(step_id, "CAP", cap, current_net, "19.0V - 20.5V", "0.400V - 0.600V")
+            _add_step(
+                step_id,
+                "CAP",
+                cap,
+                current_net,
+                "19.0V - 20.5V",
+                "0.400V - 0.600V",
+                is_shunt=bool(last_series_id),
+            )
 
         # 3. Find series bridge to next net (fuse/inductor -> mosfet -> CSR resistor)
         next_net: str | None = None
@@ -632,12 +1406,15 @@ def _trace_g3_input_steps(
             ({"mosfet"}, "MOSFET"),
             ({"resistor"}, "CSR"),
         ):
-            cands = [p for p in parts_on_net if p["kind"] in kind_group]
-            # Prefer PRB* / PRS* sense resistors for CSR
+            if kind_group == {"mosfet"}:
+                cands = [p for p in parts_on_net if p["kind"] == "mosfet" or _detect_mosfet_layout(p)]
+            else:
+                cands = [p for p in parts_on_net if p["kind"] in kind_group and not _detect_mosfet_layout(p)]
+            # Prefer PRB* / PRS* / low-index power sense resistors for CSR
             if kind_group == {"resistor"}:
                 cands.sort(
                     key=lambda p: (
-                        0 if p["name"].upper().startswith(("PRB", "PRS")) else 1,
+                        0 if p["name"].upper().startswith(("PRB", "PRS", "PR44")) else 1,
                         -len(p.get("pins") or []),
                         p["name"],
                     )
@@ -645,10 +1422,14 @@ def _trace_g3_input_steps(
             for cand in cands:
                 if kind_group == {"mosfet"}:
                     pins_all = cand.get("pins") or []
+                    fet_layout = _detect_mosfet_layout(cand)
                     in_pins = [p["pin"] for p in pins_all if p["net"] == current_net]
-                    # Power-path MOSFETs are 5-8 pin packages; ignore 3-pin signal FETs & gate-only hits
                     if len(pins_all) < 5 or not in_pins or all(pin == "4" for pin in in_pins):
                         continue
+                    if fet_layout and fet_layout["layout"] == "single8":
+                        g_pins = set(fet_layout["g_pins"])
+                        if all(pin in g_pins for pin in in_pins):
+                            continue
                 # Find non-control output net on another pin of this component
                 out_nets = [
                     p["net"]
@@ -666,13 +1447,25 @@ def _trace_g3_input_steps(
                         role = "CSR (SENSE)"
                     sid = "dc_in" if not steps else f"g3_{cand['name'].lower()}"
                     exp_v = "19.0V - 20.5V"
-                    _add_step(sid, role, cand, current_net, exp_v, "0.380V - 0.550V")
+                    _add_step(sid, role, cand, current_net, exp_v, "0.380V - 0.550V", out_net=out_nets[0])
                     next_net = out_nets[0]
                     break
             if next_net:
                 break
 
-        if not next_net or (b_plus_net and next_net == b_plus_net):
+        if not next_net:
+            break
+        next_base = _net_base(next_net).upper()
+        if (b_plus_net and next_net == b_plus_net) or next_base in {
+            "DCBATOUT",
+            "+VIN",
+            "B+",
+            "+19VB",
+            "PPBUS_G3H",
+            "PWR_SRC",
+            "VSYS",
+            "VINT20",
+        }:
             break
         visited_nets.add(next_net)
         current_net = next_net
@@ -749,19 +1542,10 @@ def generate_sequence_from_sources(
 
         pin_detail = f"{pin} ({rail_name})"
         bv_pins = (b_match or {}).get("sample_pins", [])[:12]
+        pin_anchors: dict[str, Any] = {}
         if board and comp in board.parts:
             _, pin_detail = _describe_part_pins(board.parts[comp], rail_name)
-            bv_pins = [
-                {
-                    "part": comp,
-                    "kind": board.parts[comp]["kind"],
-                    "pin": p["pin"],
-                    "side": p.get("side", side),
-                    "x": p.get("x", 0),
-                    "y": p.get("y", 0),
-                }
-                for p in (board.parts[comp].get("pins") or [])[:12]
-            ]
+            bv_pins, pin_anchors = _build_pin_metadata(board.parts[comp], rail_name)
 
         role_map = {
             "main_b_plus": "B+ BUS",
@@ -785,6 +1569,15 @@ def generate_sequence_from_sources(
             part_kind = board.parts[comp]["kind"] if (board and comp in board.parts) else ""
             role_value = "BKLT FUSE" if part_kind == "fuse" else "BKLT PWR"
 
+        if arch["id"] == "main_b_plus":
+            last_g3 = next((s["id"] for s in reversed(nodes) if s.get("stage") == "G3_INPUT" and not s.get("is_shunt")), None)
+            if last_g3:
+                node_parents = [last_g3]
+            else:
+                node_parents = list(arch["parents"])
+        else:
+            node_parents = list(arch["parents"])
+
         nodes.append(
             {
                 "id": arch["id"],
@@ -805,7 +1598,8 @@ def generate_sequence_from_sources(
                 "route_hops": (b_match or {}).get("route_hops", []),
                 "schematic_pages": sch_pages,
                 "boardview_pins": bv_pins,
-                "parents": list(arch["parents"]),
+                "pin_anchors": pin_anchors,
+                "parents": node_parents,
                 "confirmed_in_files": True,
                 "notes": arch["notes"],
             }
@@ -850,21 +1644,12 @@ def generate_sequence_from_sources(
             ic_labels = [x for x in (bv_ic, "/".join(sch_ics[:2])) if x]
             pin_detail = f"{pin} ({rail['net']})"
             bv_pins = rail.get("sample_pins", [])[:12]
+            pin_anchors_ex: dict[str, Any] = {}
             comp_role = "RAIL"
             if board and comp in board.parts:
                 _, pin_detail = _describe_part_pins(board.parts[comp], rail["net"])
                 comp_role = board.parts[comp]["kind"].upper()
-                bv_pins = [
-                    {
-                        "part": comp,
-                        "kind": board.parts[comp]["kind"],
-                        "pin": p["pin"],
-                        "side": p.get("side", side),
-                        "x": p.get("x", 0),
-                        "y": p.get("y", 0),
-                    }
-                    for p in (board.parts[comp].get("pins") or [])[:12]
-                ]
+                bv_pins, pin_anchors_ex = _build_pin_metadata(board.parts[comp], rail["net"])
             nodes.append(
                 {
                     "id": f"extra_{re.sub(r'[^a-zA-Z0-9]+', '_', rail['net']).strip('_').lower()}",
@@ -896,6 +1681,7 @@ def generate_sequence_from_sources(
                     "route_hops": rail.get("route_hops", []),
                     "schematic_pages": _find_schematic_pages([], rail["net"], schematic),
                     "boardview_pins": bv_pins,
+                    "pin_anchors": pin_anchors_ex,
                     "parents": parent,
                     "confirmed_in_files": True,
                     "notes": f"{rail['net']} ({rail['pin_count']} pins).",
@@ -904,6 +1690,9 @@ def generate_sequence_from_sources(
             extras_added += 1
 
     _rewire_parents(nodes)
+    power_flow = _extract_verified_power_flow(board, schematic)
+    _inject_mosfet_nodes(board, nodes, power_flow)
+    _apply_verified_power_flow(nodes, power_flow)
 
     title_parts = []
     if board_name:
@@ -913,12 +1702,17 @@ def generate_sequence_from_sources(
     if schematic and schematic.filename not in " ".join(title_parts):
         title_parts.append(schematic.filename)
 
+    warnings = [*(board.warnings if board else []), *(schematic.warnings if schematic else [])]
+    if power_flow.get("warning"):
+        warnings.append(power_flow["warning"])
+
     validation = {
         "ok": True,
         "engine": "deterministic_zero_ai",
         "boardview_ok": board is not None and len(board.parts) > 0 and len(board.nets) > 0,
         "schematic_ok": schematic is not None and schematic.page_count > 0,
-        "warnings": [*(board.warnings if board else []), *(schematic.warnings if schematic else [])],
+        "direction_verified": bool(power_flow.get("direction_verified")),
+        "warnings": warnings,
     }
 
     seq: dict[str, Any] = {
@@ -926,6 +1720,7 @@ def generate_sequence_from_sources(
         "board_name": " + ".join(title_parts) if title_parts else "Generated Power Sequence",
         "stages": STAGES,
         "nodes": nodes,
+        "power_flow": power_flow,
         "board_geometry": board.to_geometry() if board else None,
         "validation": validation,
         "sources": {
@@ -1200,7 +1995,29 @@ def _render_real_boardview_svg(
         else:
             px, py = (pcb_ox + draw_w / 2.0, pcb_oy + draw_h / 2.0)
 
-        entry = {"seq_num": seq_idx, "node": n, "part": target_part, "px": px, "py": py}
+        anchors = n.get("pin_anchors") or {}
+        in_a = anchors.get("in")
+        out_a = anchors.get("out")
+        gate_a = anchors.get("gate")
+        in_px, in_py = proj(float(in_a["x"]), float(in_a["y"])) if in_a else (px, py)
+        out_px, out_py = proj(float(out_a["x"]), float(out_a["y"])) if out_a else (px, py)
+        gate_px, gate_py = proj(float(gate_a["x"]), float(gate_a["y"])) if gate_a else (None, None)
+
+        entry = {
+            "seq_num": seq_idx,
+            "node": n,
+            "part": target_part,
+            "px": px,
+            "py": py,
+            "in_px": in_px,
+            "in_py": in_py,
+            "out_px": out_px,
+            "out_py": out_py,
+            "gate_px": gate_px,
+            "gate_py": gate_py,
+            "in_lbl": (in_a or {}).get("label", ""),
+            "out_lbl": (out_a or {}).get("label", ""),
+        }
         seq_points.append(entry)
         if target_part:
             highlighted_names[target_part["n"]] = (n, seq_idx)
@@ -1270,14 +2087,36 @@ def _render_real_boardview_svg(
         svg.extend(base_top)
         svg.append("</g>")
 
-    # 3. Sequence flow arrows between consecutive power-sequence components on the PCB
-    if len(seq_points) >= 2:
+    # 3. Pin-to-pin power-flow arrows on the PCB (exit pin -> entry pin)
+    flow_verified = bool((sequence.get("power_flow") or {}).get("direction_verified"))
+    pts_by_id = {sp["node"]["id"]: sp for sp in seq_points}
+    drawn_parent_edges = 0
+    for sp in seq_points:
+        for pid in sp["node"].get("parents") or []:
+            src = pts_by_id.get(pid)
+            if not src:
+                continue
+            sx, sy = src["out_px"], src["out_py"]
+            tx, ty = sp["in_px"], sp["in_py"]
+            if abs(sx - tx) < 2 and abs(sy - ty) < 2:
+                continue
+            is_edge_verified = flow_verified and bool(sp["node"].get("flow_verified") or src["node"].get("stage") == "G3_INPUT")
+            stroke = "#10b981" if is_edge_verified else "#f59e0b"
+            dash = "" if is_edge_verified else ' stroke-dasharray="4 3"'
+            svg.append(
+                f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
+                f'stroke="{stroke}" stroke-width="1.8"{dash} stroke-opacity="0.82" marker-end="url(#seq-arrow)"/>'
+            )
+            drawn_parent_edges += 1
+    if not drawn_parent_edges and len(seq_points) >= 2:
         for i in range(len(seq_points) - 1):
             a, b = seq_points[i], seq_points[i + 1]
-            if abs(a["px"] - b["px"]) < 2 and abs(a["py"] - b["py"]) < 2:
+            sx, sy = a["out_px"], a["out_py"]
+            tx, ty = b["in_px"], b["in_py"]
+            if abs(sx - tx) < 2 and abs(sy - ty) < 2:
                 continue
             svg.append(
-                f'<line x1="{a["px"]:.1f}" y1="{a["py"]:.1f}" x2="{b["px"]:.1f}" y2="{b["py"]:.1f}" '
+                f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
                 f'stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.65" marker-end="url(#seq-arrow)"/>'
             )
 
@@ -1305,13 +2144,40 @@ def _render_real_boardview_svg(
                 f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="2" '
                 f'fill="{accent}" fill-opacity="0.35" stroke="{accent}" stroke-width="2.2"/>'
             )
-        # Exact target pin / sequence badge right on the PCB component
-        ring_r = 12 if st == "probing" else 9
+        # Offset sequence badge slightly above component center so S/G/D pins stay uncovered
+        badge_x = sp["px"] - 11.0
+        badge_y = sp["py"] - 12.0
+        ring_r = 10 if st == "probing" else 8
         svg.append(
-            f'<circle cx="{sp["px"]:.1f}" cy="{sp["py"]:.1f}" r="{ring_r}" fill="#060c09" stroke="{accent}" stroke-width="2"/>'
+            f'<line x1="{badge_x:.1f}" y1="{badge_y:.1f}" x2="{sp["px"]:.1f}" y2="{sp["py"]:.1f}" stroke="{accent}" stroke-width="1" stroke-opacity="0.65"/>'
+        )
+        if abs(sp["out_px"] - sp["in_px"]) > 1 or abs(sp["out_py"] - sp["in_py"]) > 1:
+            svg.append(
+                f'<line x1="{sp["in_px"]:.1f}" y1="{sp["in_py"]:.1f}" x2="{sp["out_px"]:.1f}" y2="{sp["out_py"]:.1f}" '
+                f'stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.85"/>'
+            )
+        if sp["gate_px"] is not None and sp["gate_py"] is not None:
+            svg.append(
+                f'<circle cx="{sp["gate_px"]:.1f}" cy="{sp["gate_py"]:.1f}" r="4.5" fill="#a855f7" stroke="#060c09" stroke-width="1"/>'
+                f'<text x="{sp["gate_px"]:.1f}" y="{sp["gate_py"] + 2.2:.1f}" text-anchor="middle" fill="#ffffff" font-size="5.5" font-weight="800">G</text>'
+            )
+        if sp["in_lbl"] in {"S", "D", "IN"} and (abs(sp["in_px"] - sp["px"]) > 0.5 or abs(sp["in_py"] - sp["py"]) > 0.5):
+            lbl_in = "I" if sp["in_lbl"] == "IN" else sp["in_lbl"]
+            svg.append(
+                f'<circle cx="{sp["in_px"]:.1f}" cy="{sp["in_py"]:.1f}" r="4.5" fill="#38bdf8" stroke="#060c09" stroke-width="1"/>'
+                f'<text x="{sp["in_px"]:.1f}" y="{sp["in_py"] + 2.2:.1f}" text-anchor="middle" fill="#060c09" font-size="5.5" font-weight="800">{esc(lbl_in)}</text>'
+            )
+        if sp["out_lbl"] in {"S", "D", "SW", "OUT"} and (abs(sp["out_px"] - sp["in_px"]) > 0.5 or abs(sp["out_py"] - sp["in_py"]) > 0.5):
+            lbl_out = "O" if sp["out_lbl"] == "OUT" else sp["out_lbl"]
+            svg.append(
+                f'<circle cx="{sp["out_px"]:.1f}" cy="{sp["out_py"]:.1f}" r="4.5" fill="#10b981" stroke="#060c09" stroke-width="1"/>'
+                f'<text x="{sp["out_px"]:.1f}" y="{sp["out_py"] + 2.2:.1f}" text-anchor="middle" fill="#060c09" font-size="5.5" font-weight="800">{esc(lbl_out)}</text>'
+            )
+        svg.append(
+            f'<circle cx="{badge_x:.1f}" cy="{badge_y:.1f}" r="{ring_r}" fill="#060c09" stroke="{accent}" stroke-width="1.8"/>'
         )
         svg.append(
-            f'<text x="{sp["px"]:.1f}" y="{sp["py"] + 3.5:.1f}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="700">{sp["seq_num"]}</text>'
+            f'<text x="{badge_x:.1f}" y="{badge_y + 3.2:.1f}" text-anchor="middle" fill="#f8fafc" font-size="8.8" font-weight="700">{sp["seq_num"]}</text>'
         )
         svg.append("</g>")
 
@@ -1821,6 +2687,13 @@ def _preset_lenovo_ideapad5() -> dict[str, Any]:
         "board_name": "Lenovo IdeaPad 5 15ITL05 (Tiger Lake — NM-D521)",
         "stages": STAGES,
         "nodes": nodes,
+        "power_flow": {
+            "mode": "standard",
+            "direction_verified": False,
+            "warning": "Reference preset loaded without schematic pin-level parsing — showing curated power-state map.",
+            "regulators_count": 0,
+            "edges": [],
+        },
         "validation": {"ok": True, "engine": "reference_preset", "boardview_ok": True, "schematic_ok": True, "warnings": []},
         "sources": {"boardview": None, "schematic": None},
     }
@@ -2062,6 +2935,13 @@ def _preset_macbook_a1708() -> dict[str, Any]:
         "board_name": "Apple MacBook Pro 13\" A1708 (820-00840)",
         "stages": STAGES,
         "nodes": nodes,
+        "power_flow": {
+            "mode": "standard",
+            "direction_verified": False,
+            "warning": "Reference preset loaded without schematic pin-level parsing — showing curated power-state map.",
+            "regulators_count": 0,
+            "edges": [],
+        },
         "validation": {"ok": True, "engine": "reference_preset", "boardview_ok": True, "schematic_ok": True, "warnings": []},
         "sources": {"boardview": None, "schematic": None},
     }
